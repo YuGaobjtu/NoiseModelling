@@ -67,7 +67,7 @@ class Run {
         //PrintLW_Stockholm("TIME_MEAN_filtered", "PROBA", 5, 180, "0")
         //PrintLW_SUMO("fcd_filtered_output_32633", "SUMO_acc", 5)
         //Import_OSM("Paris_osm.osm.pbf")
-        RunParis("/home/gao/Downloads/Noise/Paris/3_18/Roads", "output_poisson","2025_03_17_22_57", "2025_03_18_22_54")
+        RunParis("/home/gao/Downloads/Noise/Paris/3_18/Roads", "output_poisson_v6","2025_03_17_22_57", "2025_03_18_22_54")
         //Backgroundnoise("/home/gao/Downloads/Noise/Paris/data/Roads_hourly_20250318")
     }
 
