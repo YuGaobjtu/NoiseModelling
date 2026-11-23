@@ -36,8 +36,9 @@ import java.nio.file.Paths;
 
 class Run {
 
-    /** H2 database file, can be changed with -Dnoisemodelling.db=file:///path/to/db */
-    static final String DB_NAME = System.getProperty("noisemodelling.db", "file:///home/gao/noise_modeling_database")
+    /** H2 database file, can be changed with -Dnoisemodelling.db=file:///path/to/db
+     * (separate from the 5.X database: H2 2.5 cannot open files written by the older H2 of 5.X) */
+    static final String DB_NAME = System.getProperty("noisemodelling.db", "file:///home/gao/noise_modeling_database_v6")
 
     /** Root folder of the Paris result files, can be changed with -Dnoisemodelling.parisOutput=/path */
     static final String PARIS_OUTPUT_ROOT = System.getProperty("noisemodelling.parisOutput", "/home/gao/Downloads/Noise/Paris")
