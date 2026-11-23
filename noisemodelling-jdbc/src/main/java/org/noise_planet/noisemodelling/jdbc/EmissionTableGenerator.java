@@ -208,7 +208,8 @@ public class EmissionTableGenerator {
      * @throws SQLException Exception while evaluating the lw
      */
     public static double[][] computeLw(SpatialResultSet rs, int coefficientVersion, Map<String, Integer> sourceFieldsCache) throws SQLException {
-        double slope = getSlope(rs);
+        // Ignore slope (6.X_Paris): the road slope is not derived from the geometry Z values
+        double slope = 0;
         // Day
         double[] ld = AcousticIndicatorsFunctions.dBToW(getEmissionFromTrafficTable(rs, "_D", slope, coefficientVersion, sourceFieldsCache));
 

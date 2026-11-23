@@ -46,6 +46,7 @@ public class RoadCnossosParameters {
     private int way = 1; // 1 = direct, 2 = inverse, 3 = double
 
     private double speedLv; // cat 1 vehicle speed vm (in km/h)
+    private double pass_speedLv; // cat 1 vehicle speed vm, not clamped (in km/h)
     private double speedMv; // cat 2 vehicle speed  (in km/h)
     private double speedHgv; // cat 3 vehicle speed  (in km/h)
     private double speedWav; // cat 4a vehicle speed  (in km/h)
@@ -164,6 +165,8 @@ public class RoadCnossosParameters {
         this.Junc_dist = Math.max(0, Junc_dist);
         this.Junc_type = Math.max(0, Math.min(2, Junc_type));
         this.speedLv = clampSpeed(lv_speed);
+        // unclamped light vehicle speed, used for the vehicle density (flow / speed)
+        this.pass_speedLv = lv_speed;
         this.speedMv = clampSpeed(mv_speed);
         this.speedHgv = clampSpeed(hgv_speed);
         this.speedWav = clampSpeed(wav_speed);
@@ -372,6 +375,14 @@ public class RoadCnossosParameters {
     public double getSpeedLv() throws IOException {
         return speedLv;
     }
+
+    public double get_pass_SpeedLv() throws IOException {
+        if (pass_speedLv == 0) {
+            pass_speedLv = 9999999;
+        }
+        return pass_speedLv;
+    }
+
 
     /**
      * Get the speed for medium vehicle

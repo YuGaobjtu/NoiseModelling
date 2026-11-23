@@ -183,6 +183,7 @@ class AttenuationMatrixProduct {
         }
         createTable.append(")")
         try (Statement st = connection.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS " + outputTable)
             st.execute(createTable.toString())
         }
 

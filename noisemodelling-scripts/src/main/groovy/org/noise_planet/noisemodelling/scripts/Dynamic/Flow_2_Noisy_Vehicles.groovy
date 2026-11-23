@@ -36,6 +36,8 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.util.stream.Collectors
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 title = 'From Road traffic flows to noisy individual vehicles'
 description = 'Calculates individual vehicle position and noise level based on average traffic flows.' +
@@ -59,7 +61,13 @@ inputs = [
                 "- <b> HGV_D </b> :  Hourly average heavy vehicle count (DOUBLE)<br/>" +
                 "- <b> LV_SPD_D </b> :  Hourly average light vehicle speed (DOUBLE)<br/>" +
                 "- <b> HGV_SPD_D </b> :  Hourly average heavy vehicle speed  (DOUBLE)<br/>" +
-                "- <b> PVMT </b> :  CNOSSOS road pavement identifier (ex: NL05) (VARCHAR)" +
+                "- <b> PVMT </b> :  CNOSSOS road pavement identifier (ex: NL05) (VARCHAR)<br/>" +
+                "- <b> WBV_D </b> :  (optional) Hourly average two-wheeler count (DOUBLE)<br/>" +
+                "- <b> WBV_SPD_D </b> :  (optional) Hourly average two-wheeler speed (DOUBLE)<br/>" +
+                "- <b> LENGTH </b> :  (optional) Road length in meters (DOUBLE)<br/>" +
+                "- <b> LANES </b> :  (optional) Number of lanes, default 1 (INTEGER)<br/>" +
+                "- <b> SLOPE_PCT </b> :  (optional) Road slope in percent, default 0 (DOUBLE)<br/>" +
+                "- <b> SIGNAL </b> :  (optional) 'True' if the road ends with a traffic signal (VARCHAR)" +
                 "</br> </br> <b> This table can be generated from the WPS Block 'Import_OSM'. </b>.", type: String.class],
 
         method : [name : 'Selected Method',
@@ -79,8 +87,15 @@ inputs = [
         gridStep : [name : 'gridStep',
                     title : "gridStep",
                     description : "Distance between location of vehicle along the network in meters.",
-                    default : 10,
+                    default : 5,
                     type: Integer.class],
+
+        timeOffset : [name : 'timeOffset',
+                    title : "timeOffset",
+                    description : "TNP method only. Extra simulated seconds looped back over the duration, so the traffic is fully established from the first time step (in sec).",
+                    default : 180,
+                    min : 0, max : 1,
+                    type: Double.class],
 
         duration: [name       : 'duration', title: 'duration in sec.',
                    description: 'Number of seconds to compute (INTEGER).',
@@ -123,9 +138,12 @@ def exec(Connection connection, input) {
 
     double timestep = input.getOrDefault("timestep", 1) as Double
 
-    int gridStep = input.getOrDefault("gridStep", 10) as Integer
+    int gridStep = input.getOrDefault("gridStep", 5) as Integer
 
     int nIterations = (int) Math.round(duration/timestep)
+
+    // Extend and loop X seconds to ensure produce exact traffic exists, default value was 120
+    double time_offset = input.getOrDefault("timeOffset", 180) as Double
 
     String method = "PROBA"
     if (input['method']) {
@@ -140,25 +158,58 @@ def exec(Connection connection, input) {
     if (!DataBaseUtilities.isSridMetric(connection, sridSources)) throw new IllegalArgumentException("Error : Please use a metric projection for "+sources_table_name+".")
     if (sridSources == 0) throw new IllegalArgumentException("Error : The table "+sources_table_name+" does not have an associated SRID.")
 
+    // Optional road columns (two-wheelers, lanes, slope, traffic signals).
+    // When a column is missing the value falls back to a neutral default.
+    List<String> roadColumns = JDBCUtilities.getColumnNames(connection, TableLocation.parse(sources_table_name))
+            .collect { it.toUpperCase() }
+    Closure<String> optionalColumn = { String column, String defaultValue ->
+        roadColumns.contains(column) ? "COALESCE(r." + column + ", " + defaultValue + ")" : defaultValue
+    }
+    String wbvColumn = optionalColumn("WBV_D", "0")
+    String wbvSpdColumn = optionalColumn("WBV_SPD_D", "0")
+    String lengthColumn = optionalColumn("LENGTH", "ST_LENGTH(r.THE_GEOM)")
+    String lanesColumn = optionalColumn("LANES", "1")
+    String slopeColumn = optionalColumn("SLOPE_PCT", "0")
+    String signalColumn = optionalColumn("SIGNAL", "'False'")
+
     logger.info('Start  time : ' + TimeCategory.minus(new Date(), start))
 
     sql.execute("DROP TABLE IF EXISTS ROAD_POINTS" )
-    sql.execute("CREATE TABLE ROAD_POINTS(ROAD_ID serial, THE_GEOM geometry, LV int, LV_SPD real, HV int, HV_SPD real) AS SELECT r.PK, ST_Tomultipoint(ST_Densify(the_geom, "+gridStep+")), r.LV_D, r.LV_SPD_D, r.HGV_D, r.HGV_SPD_D FROM  "+sources_table_name+" r WHERE NOT ST_IsEmpty(r.THE_GEOM) ;")
+    sql.execute("CREATE TABLE ROAD_POINTS(ROAD_ID serial, THE_GEOM geometry," +
+            "LV int, LV_SPD real, HV int, HV_SPD real, WBV int, WBV_SPD real, LENGTH real, LANES int, SLOPE_PCT real, SIGNAL VARCHAR)" +
+            "AS SELECT r.PK, ST_Tomultipoint(ST_Densify(the_geom, "+gridStep+"))," +
+            "r.LV_D, r.LV_SPD_D, r.HGV_D, r.HGV_SPD_D, " + wbvColumn + ", " + wbvSpdColumn + ", " + lengthColumn + ", " +
+            lanesColumn + ", " + slopeColumn + ", " + signalColumn + " " +
+            "FROM  "+sources_table_name+" r WHERE NOT ST_IsEmpty(r.THE_GEOM) ;")
 
     sql.execute("drop table SOURCES_GEOM if exists;" +
-            "create table SOURCES_GEOM as SELECT ST_UpdateZ(the_geom,0.05) the_geom,ROAD_ID, LV , LV_SPD , HV , HV_SPD from ST_Explode('ROAD_POINTS');" +
-            "alter table SOURCES_GEOM add PK INT AUTO_INCREMENT  PRIMARY KEY;")
+            "create table SOURCES_GEOM as SELECT ST_UpdateZ(the_geom,0.05) the_geom, ROAD_ID, LV, LV_SPD, HV, HV_SPD, WBV, WBV_SPD, LENGTH, LANES, SLOPE_PCT, SIGNAL, EXPLOD_ID from ST_Explode('ROAD_POINTS');" +
+            "alter table SOURCES_GEOM add PK INT AUTO_INCREMENT  PRIMARY KEY;" +
+            // number of source points per road, used to share the road traffic between its points
+            "ALTER TABLE SOURCES_GEOM ADD COLUMN MAX_EXPLOD_ID INT;" +
+            "UPDATE SOURCES_GEOM v SET MAX_EXPLOD_ID = (SELECT MAX(EXPLOD_ID) FROM SOURCES_GEOM v2 WHERE v2.ROAD_ID = v.ROAD_ID);")
     sql.execute("DROP TABLE IF EXISTS ROAD_POINTS")
 
 
     if (method.equalsIgnoreCase("PROBA")){
         System.println("Create the random road traffic table over the number of iterations... ")
 
-        sql.execute("drop table VEHICLES_PROBA IF EXISTS;" +
-                "create table VEHICLES_PROBA AS SELECT *,case when LV_SPD  < 20 then 0.001*LV/20 else 0.001*LV/LV_SPD end  LV_DENS_D, case when HV_SPD  < 20 then 0.001*HV/20 else 0.001*HV/HV_SPD end HGV_DENS_D  FROM SOURCES_GEOM ;" +
-                "alter table VEHICLES_PROBA add LENGTH double as select ST_LENGTH(the_geom) ;" +
-                "ALTER TABLE VEHICLES_PROBA ALTER COLUMN LV_DENS_D double;" +
-                "ALTER TABLE VEHICLES_PROBA ALTER COLUMN HGV_DENS_D double;" )
+        sql.execute("DROP TABLE IF EXISTS VEHICLES_PROBA; " +
+                "CREATE TABLE VEHICLES_PROBA AS " +
+                "SELECT *, " +
+                "CASE WHEN LV_SPD IS NOT NULL AND LV_SPD <> 0 " +
+                "     THEN LV / LV_SPD / 1000 * LENGTH / MAX_EXPLOD_ID / LANES " +
+                "     ELSE 0 END AS LV_DENS_D, " +
+                "CASE WHEN HV_SPD IS NOT NULL AND HV_SPD <> 0 " +
+                "     THEN HV / HV_SPD / 1000 * LENGTH / MAX_EXPLOD_ID / LANES " +
+                "     ELSE 0 END AS HGV_DENS_D, " +
+                "CASE WHEN WBV_SPD IS NOT NULL AND WBV_SPD <> 0 " +
+                "     THEN WBV / WBV_SPD / 1000 * LENGTH / MAX_EXPLOD_ID / LANES " +
+                "     ELSE 0 END AS WBV_DENS_D " +
+                "FROM SOURCES_GEOM; " +
+                "ALTER TABLE VEHICLES_PROBA ALTER COLUMN LV_DENS_D DOUBLE; " +
+                "ALTER TABLE VEHICLES_PROBA ALTER COLUMN HGV_DENS_D DOUBLE; "+
+                "ALTER TABLE VEHICLES_PROBA ALTER COLUMN WBV_DENS_D DOUBLE;")
 
         IndividualVehicleEmissionProcessData probabilisticProcessData = new IndividualVehicleEmissionProcessData()
         probabilisticProcessData.setDynamicEmissionTable("VEHICLES_PROBA", sql)
@@ -171,8 +222,7 @@ def exec(Connection connection, input) {
         def qry = 'INSERT INTO SOURCES_EMISSION(PERIOD, IDSOURCE, HZ63, HZ125, HZ250, HZ500, HZ1000, HZ2000, HZ4000, HZ8000) VALUES (?,?,?,?,?,?,?,?,?,?);'
 
         int nCarsPos = probabilisticProcessData.getCarsPositions()
-        k = 0
-        for (int it = 1; it < nIterations; it++) {
+        for (int it = 1; it < nIterations + 1; it++) {
             Map<Integer, double[]> sourceLev = new HashMap<>()
             for (int iCar = 1; iCar < nCarsPos; iCar++) {
 
@@ -180,7 +230,7 @@ def exec(Connection connection, input) {
                 if (!sourceLev.containsKey(iCar)) {
                     double[] carsLevel = probabilisticProcessData.getCarsLevel(iCar)
 
-                    if (carsLevel.sum()!= 0) sourceLev.put(iCar, carsLevel)
+                    if (carsLevel.sum() > 0) sourceLev.put(iCar, carsLevel)
                 }
             }
             sql.withBatch(100, qry) { ps ->
@@ -211,13 +261,17 @@ def exec(Connection connection, input) {
         PreparedStatement batchInsert = connection.prepareStatement(insert)
         int pendingInserts = 0
 
-        sql.query("SELECT * FROM    " + sources_table_name + "   ;    ", { ResultSet result ->
+        String roadQuery = "SELECT r.PK, r.THE_GEOM, r.LV_D, r.LV_SPD_D, r.HGV_D, r.HGV_SPD_D, " +
+                wbvColumn + " WBV_D, " + wbvSpdColumn + " WBV_SPD_D, " + slopeColumn + " SLOPE_PCT, " +
+                signalColumn + " SIGNAL FROM " + sources_table_name + " r"
+
+        sql.query(roadQuery, { ResultSet result ->
 
             SpatialResultSet rs = result.unwrap(SpatialResultSet.class)
             int k = 1
 
             while (rs.next()) {
-                Road road = new Road()
+                Road road = new Road(duration)
                 if (k % 100 == 0 || k == roadCount) {
                     logger.info(k + "/" + roadCount + "    % " + 100 * k / roadCount)
                 }
@@ -227,10 +281,14 @@ def exec(Connection connection, input) {
                         rs.getLong('PK'),
                         "",
                         rs.getGeometry('THE_GEOM'),
-                        rs.getInt('LV_D'),
+                        (int) Math.round(rs.getInt('LV_D') * duration / 3600),
                         rs.getDouble('LV_SPD_D'),
-                        rs.getInt('HGV_D'),
-                        rs.getDouble('HGV_SPD_D')
+                        (int) Math.round(rs.getInt('HGV_D') * duration / 3600),
+                        rs.getDouble('HGV_SPD_D'),
+                        (int) Math.round(rs.getInt('WBV_D') * duration / 3600),
+                        rs.getDouble('WBV_SPD_D'),
+                        rs.getDouble('SLOPE_PCT'),
+                        rs.getString('SIGNAL')
                 )
 
                 sql.query("SELECT * FROM SOURCES_GEOM WHERE ROAD_ID = " + road.id, { ResultSet result2 ->
@@ -244,12 +302,13 @@ def exec(Connection connection, input) {
                 })
 
 
-                for (double time = 0; time < duration; time += timestep) {
-                    road.move(time, duration)
+                for (double time = 0; time < duration + time_offset; time += timestep) {
+                    road.move(time, duration + time_offset)
 
                     for (SourcePoint source in road.source_points) {
                         if (source.levels[0]> 0.0){
-                            batchInsert.setDouble(1, time)
+                            // the time offset loops back on the studied duration
+                            batchInsert.setDouble(1, time % duration + 1)
                             batchInsert.setLong(2, source.id)
                             for (int freq = 0; freq < 8; freq++) {
                                 batchInsert.setDouble(3 + freq, source.levels[freq])
@@ -305,7 +364,12 @@ class Road {
     double lv_spd
     int hv
     double hv_spd
+    int wbv
+    double wbv_spd
     double length
+    double duration
+    double SLope
+    String Signal
 
     public List<SourcePoint> source_points = new ArrayList<SourcePoint>()
 
@@ -316,15 +380,18 @@ class Road {
     Map<String, LwCorrectionGenerator> lw_corr_generators = new LinkedHashMap<>()
 
     int seed = 2528432
+    /*Random random = new Random();
+    int seed = random.nextInt();*/
 
-    Road(){
+    Road(double duration){
         line_segments.clear()
         vehicles.clear()
         lw_corr_generators.clear()
         source_points.clear()
+        this.duration = duration;
     }
 
-    void setRoad(long id, String type, Geometry geom, int lv, double lv_spd, int hv, double hv_spd) {
+    void setRoad(long id, String type, Geometry geom, int lv, double lv_spd, int hv, double hv_spd, int wbv, double wbv_spd, double Slope, String Signal) {
         if (geom.getGeometryType() == "MultiLineString") {
             geom = geom.getGeometryN(0)
         }
@@ -338,11 +405,15 @@ class Road {
         this.lv_spd = lv_spd
         this.hv = hv
         this.hv_spd = hv_spd
+        this.wbv = wbv
+        this.wbv_spd = wbv_spd
         this.length = geom.getLength()
+        this.SLope = Slope
+        this.Signal = Signal
 
         Coordinate[] coordinates = geom.getCoordinates()
         for(int i = 1; i < coordinates.length; i++){
-            line_segments.add(new LineSegment(coordinates[i-1], coordinates[i]))
+            line_segments.add(new LineSegment(coordinates[i-1], coordinates[i]));
         }
 
         /*for (String vehicle_type: [
@@ -353,23 +424,30 @@ class Road {
         }*/
 
         double start
-        DisplacedNegativeExponentialDistribution distribution = new DisplacedNegativeExponentialDistribution(lv, 1, seed)
+        DisplacedNegativeExponentialDistribution distribution = new DisplacedNegativeExponentialDistribution(lv, 1, seed, duration)
         start = 0
-        def samples = distribution.getSamples(lv)
+        def samples = distribution.getSamples(lv, duration)
         for (int i = 0; i < lv; i++) {
             start += samples[i]
-            vehicles.add(new Vehicle(lv_spd / 3.6, length, start, Vehicle.LIGHT_VEHICLE_TYPE, (i % 2 == 1), 0))
+            vehicles.add(new Vehicle(lv_spd / 3.6, length, start, start, Vehicle.LIGHT_VEHICLE_TYPE, (i % 2 == 1), Slope, Signal))
         }
-        distribution = new DisplacedNegativeExponentialDistribution(hv, 1, seed)
+        distribution = new DisplacedNegativeExponentialDistribution(hv, 1, seed, duration)
         start = 0
-        samples = distribution.getSamples(hv)
+        samples = distribution.getSamples(hv, duration)
         for (int i = 0; i < hv; i++) {
             start += samples[i]
-            vehicles.add(new Vehicle(hv_spd / 3.6, length, start, Vehicle.HEAVY_VEHICLE_TYPE, (i % 2 == 1), 0))
+            vehicles.add(new Vehicle(hv_spd / 3.6, length, start, start, Vehicle.HEAVY_VEHICLE_TYPE, (i % 2 == 1), Slope, Signal))
         }
-        for (Vehicle vehicle: vehicles) {
-            vehicle.lw_correction = 2 //lw_corr_generators.get(vehicle.vehicle_type).generate()
+        distribution = new DisplacedNegativeExponentialDistribution(wbv, 1, seed, duration)
+        start = 0
+        samples = distribution.getSamples(wbv, duration)
+        for (int i = 0; i < wbv; i++) {
+            start += samples[i]
+            vehicles.add(new Vehicle(wbv_spd / 3.6, length, start, start, Vehicle.MOTORCYCLE_VEHICLE_TYPE, (i % 2 == 1), Slope, Signal))
         }
+        /*for (Vehicle vehicle: vehicles) {
+            vehicle.lw_correction = 0 //lw_corr_generators.get(vehicle.vehicle_type).generate()
+        }*/
     }
 
     void move(double time, double max_time) {
@@ -381,6 +459,35 @@ class Road {
             }
         }
     }
+
+    /* // For only the closest point
+    void updateSourceLevels(Vehicle vehicle) {
+        SourcePoint closest = null;
+        Coordinate vehicle_point = getPoint(vehicle.getPosition());
+        double min_distance = Double.MAX_VALUE;
+
+        // Find the closest source point
+        for (SourcePoint source : source_points) {
+            double dist = vehicle_point.distance(source.geom.getCoordinate());
+            if (dist < min_distance) {
+                closest = source;
+                min_distance = dist;
+            }
+        }
+
+        // If no source found, exit early
+        if (closest == null) return;
+
+        // Update levels using only the closest point
+        double[] vehicle_levels = vehicle.getLw();
+        for (int freq = 0; freq < closest.levels.length; freq++) {
+            closest.levels[freq] = 10 * Math.log10(
+                    Math.pow(10, closest.levels[freq] / 10) +
+                            Math.pow(10, vehicle_levels[freq] / 10)
+            );
+        }
+    }*/
+
 
     void updateSourceLevels(Vehicle vehicle) {
         SourcePoint closest = null
@@ -478,77 +585,173 @@ class Vehicle {
     final static String LIGHT_VEHICLE_TYPE = "1"
     final static String MEDIUM_VEHICLE_TYPE = "2"
     final static String HEAVY_VEHICLE_TYPE = "3"
-    final static String MOPEDS_VEHICLE_TYPE = "4"
-    final static String MOTORCYCLE_VEHICLE_TYPE = "4"
+    final static String MOPEDS_VEHICLE_TYPE = "4a"
+    final static String MOTORCYCLE_VEHICLE_TYPE = "4b"
 
     static int last_id = 0
 
     static do_loop = false
     static Random rand = new Random(681254665)
+    //static Random rand = new Random()
 
     String vehicle_type = LIGHT_VEHICLE_TYPE
     int id = 0
     double position = 0.0
     double max_position = 0.0
     double speed = 0.0 // m/s
-    double time_offset = 10.0 // shift everything by X seconds to ensure enough traffic exists
-    double time = 0.0
     double start_time = 0
+    double base_start_time = 0
     boolean exists = false
+    String Signal = null
     boolean backward = false
+    double LwStd = 0
+    double Slope = 0.0
 
-    double lw_correction = 0.0
+    //double lw_correction = 0.0
 
     static int getNextId() {
         last_id++
         return last_id
     }
 
-    Vehicle(double speed, double length, double start, String type, boolean is_back, int road_type) {
+    Vehicle(double speed, double length, double start, double base_start, String type, boolean is_back, double Slope, String Signal) {
         max_position = length
         vehicle_type = type
         start_time = start
         backward = is_back
+        this.Signal = Signal
         id = getNextId()
 
-        if (road_type == 0 ) {
-            this.speed = (3 * speed / 4) + (rand.nextGaussian() + 1) * (speed / 4)
-        }
+        this.speed = speed
+        this.base_start_time = base_start
+
         if (this.vehicle_type == HEAVY_VEHICLE_TYPE || this.vehicle_type == MEDIUM_VEHICLE_TYPE) {
-            this.speed = Math.min(this.speed, 90 / 3.6) // max 90km/h for heavy vehicles
+            this.speed = Math.min(this.speed, 90 / 3.6)
         }
+
+        double speedKmh = this.speed * 3.6
+
+        def thresholds = [20, 30, 40, 50, 60, 70, 80, 90, 100]
+
+        def values = [
+                "1" : [2.4, 3.56, 2.79, 2.46, 1.84, 1.28, 1.23, 1.16, 1.19],
+                "4b": [2.4, 3.56, 2.79, 2.46, 1.84, 1.28, 1.23, 1.16, 1.19],
+                "3" : [1.74, 2.68, 2.06, 1.35, 1.46, 2.50, 1.54, 1.56, 1.54]
+        ]
+
+        if (values.containsKey(this.vehicle_type)) {
+            for (int i = 0; i < thresholds.size(); i++) {
+                if (speedKmh < thresholds[i]) {
+                    this.LwStd = values[this.vehicle_type][i]
+                    break
+                }
+            }
+        }
+        //this.LwStd = 5
+        this.Slope = Slope
     }
 
     Vehicle(double speed, double length, double start) {
-        this(speed, length, start, LIGHT_VEHICLE_TYPE, false, 5113)
+        this(speed, length, start, start, LIGHT_VEHICLE_TYPE, false, 0.0, null)
     }
 
     Vehicle(double speed, double length) {
-        this(speed, length, 0.0, LIGHT_VEHICLE_TYPE, false, 5113)
+        this(speed, length, 0.0, 0.0, LIGHT_VEHICLE_TYPE, false, 0.0, null)
     }
 
+    static final double CYCLE     = 60.0;   // full signal cycle (s)
+
     void move(double input_time, double max_time) {
-        time = (input_time + time_offset) % max_time
-        double real_speed = (backward ? (-1 * speed) : speed)
+        double v = backward ? -speed : speed;
+        double real_start = base_start_time;
+
         if (do_loop) {
-            exists = true
-            position = ((time + max_time + start_time) % max_time) * real_speed
+            exists   = true;
+            position = ((input_time + start_time) % max_time) * v;
         }
-        else {
-            if (time >= start_time) {
-                exists = true
-                position = ((time - start_time) % max_time) * real_speed
-            } else {
-                exists = false
-            }
-            if (position > max_position || position < -max_position) {
-                exists = false
-            }
+
+        //Traffic signal
+        if (Signal == "True") {
+            real_start = (int)(base_start_time / CYCLE) * CYCLE +
+                    (base_start_time % CYCLE) / 1.0
+        }
+
+        // Entry seed
+        if (input_time >= real_start - 1 && input_time < real_start) {
+            exists   = true;
+            position = backward ? -0.01 : 0.01;
+        } else if (input_time >= real_start) {
+            exists   = true;
+            position = (input_time - real_start) * v;
+        } else {
+            exists = false;
+            return;
+        }
+
+        if (position > max_position || position < -max_position) {
+            exists = false;
         }
     }
 
     double getPosition() {
         return position % max_position;
+    }
+
+
+    private static final Random RNG = new Random(12345); // reproducible
+/**
+ * Sample from a Generalized Pareto Distribution truncated to [min, max].
+ *
+ * @param min   minimum correction, dB
+ * @param max   maximum correction, dB
+ * @param shape GPD shape parameter xi
+ * @param scale GPD scale parameter beta (> 0)
+ * @return sampled correction in dB
+ */
+    public static double sampleTruncatedGPD(
+            double min,
+            double max,
+            double shape,
+            double scale) {
+
+        if (scale <= 0.0) {
+            throw new IllegalArgumentException("GPD scale must be > 0");
+        }
+
+        double width = max - min;
+
+        // CDF at upper truncation limit
+        double fMax;
+
+        if (Math.abs(shape) < 1e-10) {
+            // xi -> 0 : exponential distribution
+            fMax = 1.0 - Math.exp(-width / scale);
+        } else {
+            double support = 1.0 + shape * width / scale;
+
+            if (support <= 0.0) {
+                throw new IllegalArgumentException(
+                        "Upper limit lies outside GPD support"
+                );
+            }
+
+            fMax = 1.0 - Math.pow(support, -1.0 / shape);
+        }
+
+        // Uniform quantile within truncated probability range
+        double u = RNG.nextDouble();
+        double q = u * fMax;
+
+        double y;
+
+        if (Math.abs(shape) < 1e-10) {
+            y = -scale * Math.log(1.0 - q);
+        } else {
+            y = scale / shape *
+                    (Math.pow(1.0 - q, -shape) - 1.0);
+        }
+
+        return min + y;
     }
 
     double[] getLw() {
@@ -560,14 +763,46 @@ class Vehicle {
             }
             return result;
         }
+        /*double noisyMotorCorrection = 0.0;
+
+        double probabilityNoisyMotor = 0.004;  // example: 5%
+
+        boolean isNoisyMotor =
+                //vehicle_type?.toString() == "4b" &&
+                        Math.random() < probabilityNoisyMotor
+
+        if (isNoisyMotor) {
+            noisyMotorCorrection = sampleTruncatedGPD(
+                    10.0,
+                    25.0,
+                    0.25,
+                    4.0
+            )
+        }*/
+
         for (int i = 0; i < freqs.length; i++) {
 
-            RoadVehicleCnossosvarParameters rsParametersDynamic = new RoadVehicleCnossosvarParameters(
-                    speed * 3.6, 0, vehicle_type, 0,  true, 1, id      )
+            RoadVehicleCnossosvarParameters rsParametersDynamic =
+                    new RoadVehicleCnossosvarParameters(
+                            speed * 3.6,
+                            0,
+                            vehicle_type,
+                            1,
+                            false,
+                            LwStd,
+                            id
+                    )
+
             rsParametersDynamic.setRoadSurface("DEF")
+            rsParametersDynamic.setSlopePercentage(Slope)
             rsParametersDynamic.setFrequency(freqs[i])
-            // remove lw_correction
-            result[i] = RoadVehicleCnossosvar.evaluate(rsParametersDynamic) + lw_correction;
+            rsParametersDynamic.setTemperature(20)
+
+            result[i] = RoadVehicleCnossosvar.evaluate(rsParametersDynamic)
+
+            /*if (isNoisyMotor) {
+                result[i] += noisyMotorCorrection
+            }*/
         }
         return result;
     }
@@ -577,6 +812,7 @@ class Vehicle {
 class LwCorrectionGenerator {
 
     static Random rand = new Random(546656812)
+    //static Random rand = new Random()
 
 
     final private static LinkedHashMap<String, List<Double> > distributions = [
@@ -695,10 +931,23 @@ abstract class HeadwayDistribution {
         return inverseCumulativeProbability(random.nextDouble())
     }
 
-    double[] getSamples(int n) {
+    double[] getSamples(int n, double duration) {
+        if (n <= 0) {
+            return new double[0];
+        }
         double[] result = new double[n];
         for (i in 0..<n) {
             result[i] = getNext()
+        }
+
+        double sum = 0.0;
+        for (int i = 0; i < result.length; i++) {
+            sum += result[i];
+        }
+        if (sum > duration) {
+            for (i in 0..<n) {
+                result[i] = result[i] * (duration/sum);
+            }
         }
         return result
     }
@@ -710,21 +959,23 @@ class DisplacedNegativeExponentialDistribution extends HeadwayDistribution {
     int hmin
     double q; // number of vehicles per second !
     double lambda;
+    double duration;
 
     DisplacedNegativeExponentialDistribution(int rate, int hmin) { // rate = veh/hour
         this(rate, hmin, seed)
     }
-    DisplacedNegativeExponentialDistribution(int rate, int hmin, int seed) { // rate = veh/hour
+    DisplacedNegativeExponentialDistribution(int rate, int hmin, int seed, double duration) { // rate = veh/hour
         super(seed);
-        this.q = rate / 3600
+        this.q = rate / duration
         this.hmin = hmin
-        this.lambda = q / (1.0 - q * hmin)
+        //this.lambda = q / (1.0 - q * hmin)
+        this.lambda = q
     }
 
     @Override
     double inverseCumulativeProbability(double p) {
         // cumulative probability: p = 1 - exp[-lambda*(t-hmin)]
-        return hmin - Math.log(1.0 - p) / lambda
+        return  - Math.log(1.0 - p) / lambda
     }
 }
 
@@ -735,62 +986,211 @@ class IndividualVehicleEmissionProcessData {
 
     Map<Integer, Double> SPEED_LV = new HashMap<>()
     Map<Integer, Double> SPEED_HV = new HashMap<>()
+    Map<Integer, Double> SPEED_WBV = new HashMap<>()
     Map<Integer, Double> LV = new HashMap<>()
     Map<Integer, Double> HV = new HashMap<>()
-    // The spectra only depend on the source speeds, so the possible outputs of
-    // getCarsLevel are computed once per source instead of once per source and time step
-    Map<Integer, double[]> LEVEL_LV_ONLY = new HashMap<>()
-    Map<Integer, double[]> LEVEL_HV_ONLY = new HashMap<>()
-    Map<Integer, double[]> LEVEL_LV_AND_HV = new HashMap<>()
-    final double[] LEVEL_NO_VEHICLE = new double[8]
+    Map<Integer, Double> WBV = new HashMap<>()
+    Map<Integer, Integer> LANES = new HashMap<>()
+    Map<Integer, Double> Slope = new HashMap<>()
     int nCars = 0
 
     double[] getCarsLevel(int idSource) throws SQLException {
-        boolean lvPresent = Math.random() < LV.get(idSource)
-        boolean hvPresent = Math.random() < HV.get(idSource)
-        if (lvPresent && hvPresent) {
-            return LEVEL_LV_AND_HV.get(idSource)
-        } else if (lvPresent) {
-            return LEVEL_LV_ONLY.get(idSource)
-        } else if (hvPresent) {
-            return LEVEL_HV_ONLY.get(idSource)
-        }
-        return LEVEL_NO_VEHICLE
-    }
+        double[] res_d = new double[8];
+        double[] res_LV = new double[8];
+        double[] res_HV = new double[8];
+        double[] res_WBV = new double[8];
 
-    static double[] vehicleSpectrum(double speed, String veh_type) {
+        Arrays.fill(res_d, -99.0);
+        Arrays.fill(res_LV, -99.0);
+        Arrays.fill(res_HV, -99.0);
+        Arrays.fill(res_WBV, -99.0);
         def list = [63, 125, 250, 500, 1000, 2000, 4000, 8000]
-        double[] result = new double[list.size()]
+        Random rand = new Random()
+
+        for (int l = 0; l < LANES.get(idSource); l++) {
+            def random = Math.random()
+            if (random < LV.get(idSource)) {
+                int kk = 0
+                int VehId = rand.nextInt()
+                for (f in list) {
+
+                    double speed = SPEED_LV.get(idSource)
+                    //speed = (3 * speed / 4) + (rand.nextGaussian() + 1) * (speed / 4)
+                    int acc = 0
+                    int FreqParam = f
+                    double Temperature = 20
+                    String RoadSurface = "DEF"
+                    boolean Stud = false
+                    double Junc_dist = 200
+                    int Junc_type = 1
+                    String veh_type = "1"
+                    int acc_type = 1
+                    double LwStd = 0
+
+                    if (speed < 20){
+                        LwStd = 2.4
+                    }
+                    else if (speed < 30){
+                        LwStd = 3.56
+                    }
+                    else if (speed < 40){
+                        LwStd = 2.79
+                    }
+                    else if (speed < 50) {
+                        LwStd = 2.46
+                    }
+                    else if (speed < 60) {
+                        LwStd = 1.84
+                    }
+                    else if (speed < 70) {
+                        LwStd = 1.28
+                    }
+                    else if (speed < 80) {
+                        LwStd = 1.23
+                    }
+                    else if (speed < 90) {
+                        LwStd = 1.16
+                    }
+                    else if (speed < 100) {
+                        LwStd = 1.19
+                    }
+
+                    RoadVehicleCnossosvarParameters rsParameters = new RoadVehicleCnossosvarParameters(speed, acc, veh_type, acc_type, Stud, LwStd, VehId)
+                    rsParameters.setRoadSurface(RoadSurface)
+                    rsParameters.setSlopePercentage(Slope.get(idSource))
+                    rsParameters.setTemperature(Temperature)
+                    rsParameters.setFrequency(f)
+
+                    res_LV[kk] = 10 * Math.log10(
+                            (Math.pow(10, res_LV[kk] / 10.0) + Math.pow(10, RoadVehicleCnossosvar.evaluate(rsParameters) / 10.0))
+                    )
+                    kk++
+                }
+            } else if (random < LV.get(idSource) + HV.get(idSource)) {
+                int kk = 0
+                int VehId = rand.nextInt()
+                for (f in list) {
+                    double speed = SPEED_HV.get(idSource)
+                    double acc = 0
+                    int FreqParam = f
+                    double Temperature = 20
+                    String RoadSurface = "DEF"
+                    boolean Stud = false
+                    double Junc_dist = 200
+                    int Junc_type = 1
+                    String veh_type = "3"
+                    int acc_type = 1
+                    double LwStd = 0
+
+                    if (speed < 20){
+                        LwStd = 1.74
+                    }
+                    else if (speed < 30){
+                        LwStd = 2.68
+                    }
+                    else if (speed < 40){
+                        LwStd = 2.06
+                    }
+                    else if (speed < 50) {
+                        LwStd = 1.35
+                    }
+                    else if (speed < 60) {
+                        LwStd = 1.46
+                    }
+                    else if (speed < 70) {
+                        LwStd = 2.50
+                    }
+                    else if (speed < 80) {
+                        LwStd = 1.54
+                    }
+                    else if (speed < 90) {
+                        LwStd = 1.56
+                    }
+                    else if (speed < 100) {
+                        LwStd = 1.54
+                    }
+
+                    RoadVehicleCnossosvarParameters rsParameters = new RoadVehicleCnossosvarParameters(speed, acc, veh_type, acc_type, Stud, LwStd, VehId)
+                    rsParameters.setSlopePercentage(Slope.get(idSource))
+                    rsParameters.setRoadSurface(RoadSurface)
+                    rsParameters.setTemperature(Temperature)
+                    rsParameters.setFrequency(f)
+
+                    res_HV[kk] = 10 * Math.log10(
+                            (Math.pow(10, res_HV[kk] / 10.0) + Math.pow(10, RoadVehicleCnossosvar.evaluate(rsParameters) / 10.0))
+                    )
+                    kk++
+                }
+            } else if (random < LV.get(idSource) + HV.get(idSource) + WBV.get(idSource)) {
+                int kk = 0
+                int VehId = rand.nextInt()
+                for (f in list) {
+                    double speed = SPEED_WBV.get(idSource)
+                    double acc = 0
+                    int FreqParam = f
+                    double Temperature = 20
+                    String RoadSurface = "DEF"
+                    boolean Stud = false
+                    double Junc_dist = 200
+                    int Junc_type = 5
+                    String veh_type = "4b"
+                    int acc_type = 1
+                    double LwStd = 0
+
+                    if (speed < 20){
+                        LwStd = 2.4
+                    }
+                    else if (speed < 30){
+                        LwStd = 3.56
+                    }
+                    else if (speed < 40){
+                        LwStd = 2.79
+                    }
+                    else if (speed < 50) {
+                        LwStd = 2.46
+                    }
+                    else if (speed < 60) {
+                        LwStd = 1.84
+                    }
+                    else if (speed < 70) {
+                        LwStd = 1.28
+                    }
+                    else if (speed < 80) {
+                        LwStd = 1.23
+                    }
+                    else if (speed < 90) {
+                        LwStd = 1.16
+                    }
+                    else if (speed < 100) {
+                        LwStd = 1.19
+                    }
+
+                    RoadVehicleCnossosvarParameters rsParameters = new RoadVehicleCnossosvarParameters(speed, acc, veh_type, acc_type, Stud, LwStd, VehId)
+                    rsParameters.setSlopePercentage(Slope.get(idSource))
+                    rsParameters.setRoadSurface(RoadSurface)
+                    rsParameters.setTemperature(Temperature)
+                    rsParameters.setFrequency(f)
+
+                    res_WBV[kk] = 10 * Math.log10(
+                            (Math.pow(10, res_WBV[kk] / 10.0) + Math.pow(10, RoadVehicleCnossosvar.evaluate(rsParameters) / 10.0))
+                    )
+                    kk++
+                }
+            }
+        }
         int kk = 0
         for (f in list) {
-            int acc = 0
-            String RoadSurface = "DEF"
-            boolean Stud = false
-            int acc_type = 1
-            double LwStd = 1
-            int VehId = 10
-
-            RoadVehicleCnossosvarParameters rsParameters = new RoadVehicleCnossosvarParameters(speed, acc, veh_type, acc_type, Stud, LwStd, VehId)
-            rsParameters.setRoadSurface(RoadSurface)
-            rsParameters.setSlopePercentage(0)
-            rsParameters.setFrequency(f)
-
-            result[kk] = RoadVehicleCnossosvar.evaluate(rsParameters)
+            res_d[kk] = 10 * Math.log10(
+                    Math.pow(10, res_LV[kk] / 10) +
+                            Math.pow(10, res_HV[kk] / 10) +
+                            Math.pow(10, res_WBV[kk] / 10)
+            )
+            res_d[kk] = new BigDecimal(res_d[kk])
+                    .setScale(6, RoundingMode.HALF_UP)
+                    .doubleValue();
             kk++
         }
-        return result
-    }
 
-    static double[] combineSpectrums(double[] res_LV, double[] res_HV) {
-        double[] res_d = new double[res_LV.length]
-        for (int kk = 0; kk < res_d.length; kk++) {
-            res_d[kk] = 10 * Math.log10(
-                    (1.0 / 2.0) *
-                            (Math.pow(10, (10 * Math.log10(Math.pow(10, res_LV[kk] / 10))) / 10)
-                                    + Math.pow(10, (10 * Math.log10(Math.pow(10, res_HV[kk] / 10))) / 10)
-                            )
-            )
-        }
         return res_d
     }
 
@@ -804,20 +1204,20 @@ class IndividualVehicleEmissionProcessData {
         //////////////////////
 
         // Remplissage des variables avec le contenu du fichier plan d'exp
-        sql.eachRow('SELECT PK,  LV_SPD, LV_DENS_D,  HV_SPD, HGV_DENS_D FROM ' + tablename + ';') { row ->
+        sql.eachRow('SELECT PK,  LV_SPD, LV_DENS_D,  HV_SPD, HGV_DENS_D,  WBV_SPD, WBV_DENS_D, LANES, SLOPE_PCT FROM ' + tablename + ';') { row ->
             int pk = (int) row[0]
             SPEED_LV.put(pk, (double) row[1])
             LV.put(pk, (double) row[2])
             SPEED_HV.put(pk, (double) row[3])
             HV.put(pk, (double) row[4])
+            SPEED_WBV.put(pk, (double) row[5])
+            WBV.put(pk, (double) row[6])
+            LANES.put(pk, (double) row[7])
+            Slope.put(pk, (double) row[8])
+
         }
-        double[] noVehicle = new double[8]
-        for (Integer pk : SPEED_LV.keySet()) {
-            double[] lv = vehicleSpectrum(SPEED_LV.get(pk), "1")
-            double[] hv = vehicleSpectrum(SPEED_HV.get(pk), "3")
-            LEVEL_LV_ONLY.put(pk, combineSpectrums(lv, noVehicle))
-            LEVEL_HV_ONLY.put(pk, combineSpectrums(noVehicle, hv))
-            LEVEL_LV_AND_HV.put(pk, combineSpectrums(lv, hv))
-        }
+
+
     }
+
 }
