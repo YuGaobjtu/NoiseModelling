@@ -31,7 +31,13 @@ Mandatory inputs
    -  HGV_D  :  Hourly average heavy vehicle count (DOUBLE)
    -  LV_SPD_D  :  Hourly average light vehicle speed (DOUBLE)
    -  HGV_SPD_D  :  Hourly average heavy vehicle speed  (DOUBLE)
-   -  PVMT  :  CNOSSOS road pavement identifier (ex: NL05) (VARCHAR)   This table can be generated from the WPS Block 'Import_OSM'. .
+   -  PVMT  :  CNOSSOS road pavement identifier (ex: NL05) (VARCHAR)
+   -  WBV_D  :  (optional) Hourly average two-wheeler count (DOUBLE)
+   -  WBV_SPD_D  :  (optional) Hourly average two-wheeler speed (DOUBLE)
+   -  LENGTH  :  (optional) Road length in meters (DOUBLE)
+   -  LANES  :  (optional) Number of lanes, default 1 (INTEGER)
+   -  SLOPE_PCT  :  (optional) Road slope in percent, default 0 (DOUBLE)
+   -  SIGNAL  :  (optional) 'True' if the road ends with a traffic signal (VARCHAR)   This table can be generated from the WPS Block 'Import_OSM'. .
 
    Type: ``String``
 
@@ -50,7 +56,14 @@ Optional inputs
 
    Type: ``Integer``
 
-   Default: ``10``
+   Default: ``5``
+
+``timeOffset``
+   TNP method only. Extra simulated seconds looped back over the duration, so the traffic is fully established from the first time step (in sec).
+
+   Type: ``Double``
+
+   Default: ``180``
 
 ``timestep``
    Number of iterations. Timestep in sec.

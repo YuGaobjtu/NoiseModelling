@@ -36,6 +36,12 @@ import java.nio.file.Paths;
 
 class Run {
 
+    /** H2 database file, can be changed with -Dnoisemodelling.db=file:///path/to/db */
+    static final String DB_NAME = System.getProperty("noisemodelling.db", "file:///home/gao/noise_modeling_database")
+
+    /** Root folder of the Paris result files, can be changed with -Dnoisemodelling.parisOutput=/path */
+    static final String PARIS_OUTPUT_ROOT = System.getProperty("noisemodelling.parisOutput", "/home/gao/Downloads/Noise/Paris")
+
     /**
      * Rebuild the v5 style LW_DYNAMIC_GEOM table (T, PK, THE_GEOM, HZ63..HZ8000)
      * from the v6 SOURCES_EMISSION and SOURCES_GEOM tables, for the CSV exports.
@@ -66,7 +72,7 @@ class Run {
 
     static void RunParis(String folderPath, String outfolder, String start_input, String end_input){
 
-        String dbName = "file:///home/gao/noise_modeling_database"
+        String dbName = DB_NAME
         Connection connection;
         File dbFile = new File(URI.create(dbName));
         String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
@@ -115,10 +121,11 @@ class Run {
             // Increase time by 3 minutes
             start = start.plus(3, ChronoUnit.MINUTES);
         }
+        connection.close();
     }
 
     static void RunSUMO(String File_name, String Format, int gridStep){
-        String dbName = "file:///home/gao/noise_modeling_database"
+        String dbName = DB_NAME
         Connection connection;
         File dbFile = new File(URI.create(dbName));
         String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
@@ -228,7 +235,7 @@ class Run {
     }
 
     static void RunFlow(String File_name){
-        String dbName = "file:///home/gao/noise_modeling_database"
+        String dbName = DB_NAME
         Connection connection;
         File dbFile = new File(URI.create(dbName));
         String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
@@ -285,7 +292,7 @@ class Run {
     }
 
     static void RunDynamicFlow(String folder, String File_name,String method, int grid, int duration, String name){
-        String dbName = "file:///home/gao/noise_modeling_database"
+        String dbName = DB_NAME
         Connection connection;
         File dbFile = new File(URI.create(dbName));
         String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
@@ -360,7 +367,7 @@ class Run {
 
         System.out.println("End Noise_From_Attenuation_Matrix! Current time: " + LocalTime.now());
         new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/Paris/%s/%s_%s_%s_LDAY_GEOM_%s.csv',folder,File_name, method, duration, name),
+                "exportPath"    : String.format(PARIS_OUTPUT_ROOT + '/%s/%s_%s_%s_LDAY_GEOM_%s.csv',folder,File_name, method, duration, name),
                 "tableToExport" : "LT_GEOM"
         ])
 
@@ -374,7 +381,7 @@ class Run {
     }
 
     static void PrintLW(String File_name,String method, int grid, int duration, String name){
-        String dbName = "file:///home/gao/noise_modeling_database"
+        String dbName = DB_NAME
         Connection connection;
         File dbFile = new File(URI.create(dbName));
         String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
@@ -425,7 +432,7 @@ class Run {
         // Compute the noise level from the moving vehicles to the receivers
         createLwDynamicGeom(connection)
         new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/Paris/output/%s_%s_LW_GEOM_%s.csv',File_name, method, name),
+                "exportPath"    : String.format(PARIS_OUTPUT_ROOT + '/output/%s_%s_LW_GEOM_%s.csv',File_name, method, name),
                 "tableToExport" : "LW_DYNAMIC_GEOM"
         ])
 
@@ -433,7 +440,7 @@ class Run {
     }
 
     static void PrintLW_Stockholm(String File_name,String method, int grid, int duration, String name){
-        String dbName = "file:///home/gao/noise_modeling_database"
+        String dbName = DB_NAME
         Connection connection;
         File dbFile = new File(URI.create(dbName));
         String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
@@ -484,7 +491,7 @@ class Run {
         // Compute the noise level from the moving vehicles to the receivers
         createLwDynamicGeom(connection)
         new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/Paris/output/%s_%s_LW_GEOM_%s.csv',File_name, method, name),
+                "exportPath"    : String.format(PARIS_OUTPUT_ROOT + '/output/%s_%s_LW_GEOM_%s.csv',File_name, method, name),
                 "tableToExport" : "LW_DYNAMIC_GEOM"
         ])
 
@@ -492,7 +499,7 @@ class Run {
     }
 
     static void PrintLW_SUMO(String File_name, String Format, int gridStep) {
-        String dbName = "file:///home/gao/noise_modeling_database"
+        String dbName = DB_NAME
         Connection connection;
         File dbFile = new File(URI.create(dbName));
         String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
@@ -554,7 +561,7 @@ class Run {
 
         // Compute the noise level from the moving vehicles to the receivers
         /*new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/Paris/output/%s_%s_LW_GEOM.csv',File_name, gridStep),
+                "exportPath"    : String.format(PARIS_OUTPUT_ROOT + '/output/%s_%s_LW_GEOM.csv',File_name, gridStep),
                 "tableToExport" : "LW_DYNAMIC_GEOM"
         ])*/
 
@@ -563,7 +570,7 @@ class Run {
         }
 
     static void Import_OSM(String File_name) {
-        String dbName = "file:///home/gao/noise_modeling_database"
+        String dbName = DB_NAME
         Connection connection;
         File dbFile = new File(URI.create(dbName));
         String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
@@ -584,7 +591,7 @@ class Run {
 
     static void Backgroundnoise(String folderPath) {
 
-        String dbName = "file:///home/gao/noise_modeling_database"
+        String dbName = DB_NAME
         Connection connection;
         File dbFile = new File(URI.create(dbName));
         String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
