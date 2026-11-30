@@ -144,18 +144,6 @@ def exec(Connection connection, Map input) {
             " (SELECT a.$primaryKeyColumnName FROM $tableSourceGeom a " +
             "WHERE ST_EXPAND(b.the_geom,$distance2snap, $distance2snap) && a.the_geom" +
             "  ORDER BY ST_Distance(a.the_geom, b.the_geom) ASC LIMIT 1) IDSOURCE FROM LW_VEHICLE b;")
-
-    // Snap the vehicle positions (speed, acceleration) to the closest source point (VEHICLE_SNAP table),
-    // only when the vehicle table has the SPEED/ACCELERATION/TIMESTEP columns and the sources have ROAD_ID/EXPLOD_ID
-    List<String> vehicleColumns = JDBCUtilities.getColumnNames(connection, TableLocation.parse(vehicles_table_name, dbType)).collect { it.toUpperCase() }
-    List<String> sourceColumns = JDBCUtilities.getColumnNames(connection, TableLocation.parse(tableSourceGeom, dbType)).collect { it.toUpperCase() }
-    if (vehicleColumns.containsAll(["TIMESTEP", "SPEED", "ACCELERATION"]) && sourceColumns.containsAll(["ROAD_ID", "EXPLOD_ID"])) {
-        sql.execute("drop table if exists Vehicle_SNAP_NEW;")
-        sql.execute("create table Vehicle_SNAP_NEW as SELECT b.TIMESTEP as T ,b.SPEED, b.ACCELERATION, (SELECT a.$primaryKeyColumnName FROM $tableSourceGeom a WHERE ST_EXPAND(b.the_geom,$distance2snap,$distance2snap) && a.the_geom ORDER BY ST_Distance(a.the_geom, b.the_geom) ASC LIMIT 1) IDSOURCE FROM $vehicles_table_name b ;")
-        sql.execute("DROP TABLE IF EXISTS Vehicle_SNAP;")
-        sql.execute("CREATE TABLE Vehicle_SNAP AS SELECT a.*, b.THE_GEOM, b.ROAD_ID, b.EXPLOD_ID FROM Vehicle_SNAP_NEW a, $tableSourceGeom b WHERE a.IDSOURCE = b.$primaryKeyColumnName ;")
-        sql.execute("DROP TABLE IF EXISTS Vehicle_SNAP_NEW;")
-    }
     sql.execute("DROP TABLE IF EXISTS LW_VEHICLE")
     sql.execute("DELETE FROM SOURCES_EMISSION_DUPLICATES WHERE IDSOURCE IS NULL")
 
@@ -227,7 +215,6 @@ class VehicleEmissionProcessData {
         //////////////////////
 
         sql.execute("drop table if exists LW_DYNAMIC;")
-        sql.execute("drop table if exists LW_VEHICLE;")
         sql.execute("create table LW_VEHICLE(PERIOD varchar, THE_GEOM geometry, HZ63 double precision, HZ125 double precision, HZ250 double precision, HZ500 double precision, HZ1000 double precision, HZ2000 double precision, HZ4000 double precision, HZ8000 double precision);")
         def qry = 'INSERT INTO LW_VEHICLE(PERIOD , THE_GEOM,HZ63, HZ125, HZ250, HZ500, HZ1000,HZ2000, HZ4000, HZ8000) VALUES (?,?,?,?,?,?,?,?,?,?);'
 
@@ -259,38 +246,7 @@ class VehicleEmissionProcessData {
                     }
 
                 }
-        }
-        else if (tableFormat.equals("SUMO_acc")){
-            // Remplissage des variables avec le contenu du fichier SUMO
-            sql.eachRow('SELECT THE_GEOM, SPEED, ID, TIMESTEP, acceleration FROM ' + tablename + ';') { row ->
-
-                Geometry the_geom = (Geometry) row[0]
-                double speed = (double) row[1]
-                double acceleration = row[4]
-                def id_veh = row[2]
-
-                // Try to convert id_veh to an Integer if it's a String
-                if (id_veh instanceof String) {
-                    try {
-                        id_veh = Integer.parseInt(id_veh) // Convert to Integer
-                    } catch (NumberFormatException e) {
-                        // If conversion fails, id_veh remains unchanged (still a String)
-                    }
-                }
-
-                int timestep = (int) row[3]
-                // in SUMO, the speed is in m.s-1, we need to convert it in km.h-1
-                double[] carLevel = getCarsLevel_acc(speed*3.6, acceleration, id_veh)
-                sql.withBatch(100, qry) { ps ->
-                    ps.addBatch(timestep as String, the_geom as Geometry,
-                            carLevel[0] as Double, carLevel[1] as Double, carLevel[2] as Double,
-                            carLevel[3] as Double, carLevel[4] as Double, carLevel[5] as Double,
-                            carLevel[6] as Double, carLevel[7] as Double)
-                }
-
-            }
-        }
-        else if (tableFormat.equals("SYMUVIA")){
+        } else if (tableFormat.equals("SYMUVIA")){
             // Remplissage des variables avec le contenu du fichier SUMO
             sql.eachRow('SELECT THE_GEOM, SPEED, ID, TIMESTEP FROM ' + tablename + ';') { row ->
 
@@ -352,7 +308,6 @@ class VehicleEmissionProcessData {
 
             RoadVehicleCnossosvarParameters rsParameters = new RoadVehicleCnossosvarParameters(speed, acc, veh_type, acc_type, Stud, LwStd, VehId)
             rsParameters.setRoadSurface(RoadSurface)
-            rsParameters.setTemperature(20)
             rsParameters.setSlopePercentage(0)
             rsParameters.setFrequency(f)
             res_LV[kk] = RoadVehicleCnossosvar.evaluate(rsParameters)
@@ -361,36 +316,4 @@ class VehicleEmissionProcessData {
 
         return res_LV
     }
-
-    double[] getCarsLevel_acc(double speed, double acc, def id_veh) throws SQLException {
-        double[] res_LV = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        def list = [63, 125, 250, 500, 1000, 2000, 4000, 8000]
-
-        int kk = 0
-        for (f in list) {
-            String RoadSurface = "DEF"
-            boolean Stud = false
-            String veh_type = "1"
-            int acc_type = 2
-            double LwStd = 1
-
-            int VehId = 10
-
-            // Check if id_veh is an Integer
-            if (id_veh instanceof Integer) {
-                VehId = id_veh as Integer // Replace VehId with the value of id_veh
-            }
-
-            RoadVehicleCnossosvarParameters rsParameters = new RoadVehicleCnossosvarParameters(speed, acc, veh_type, acc_type, Stud, LwStd, VehId)
-            rsParameters.setRoadSurface(RoadSurface)
-            rsParameters.setTemperature(20)
-            rsParameters.setSlopePercentage(0)
-            rsParameters.setFrequency(f)
-            res_LV[kk] = RoadVehicleCnossosvar.evaluate(rsParameters)
-            kk++
-        }
-
-        return res_LV
-    }
-
 }
