@@ -51,6 +51,7 @@ public class RoadVehicleCnossosvar {
         // Noise road/tire CNOSSOS
         double RoadLvl; // Lw/m (1 veh/h)
 
+        // Speed minimum threshold in CNOSSOS-EU
         speed = (speed <= 20) ? 20 : speed;
         // Noise level
         RoadLvl = getNoiseLvl(getCoeff("ar", freqParam, veh_type, coeffVer), getCoeff("br", freqParam, veh_type, coeffVer), speed, 70.);
@@ -60,7 +61,10 @@ public class RoadVehicleCnossosvar {
             case "1":
                 RoadLvl = RoadLvl + 0.08 * (20 - Temperature); // K = 0.08  p. 36
                 break;
-            case "2":
+            /*  Middle class vehicle is not included in this project
+                case "2":
+                RoadLvl = RoadLvl + 0.04 * (20 - Temperature); // K = 0.04 p. 36
+                break;*/
             case "3":
                 RoadLvl = RoadLvl + 0.04 * (20 - Temperature); // K = 0.04 p. 36
                 break;
@@ -86,6 +90,8 @@ public class RoadVehicleCnossosvar {
 
         //Road surface correction on rolling noise
         RoadLvl = RoadLvl + getNoiseLvl(getA_RoadSurfaceCoeff(freqParam, veh_type, roadSurface, coeffVer), getB_RoadSurfaceCoeff(veh_type, roadSurface, coeffVer), speed, 70.);
+
+        // Rolling noise is removed when vehicle stops
         RoadLvl = (speed <= 0) ? -99 : RoadLvl;
 
         // ///////////////////////
@@ -102,6 +108,7 @@ public class RoadVehicleCnossosvar {
         switch (acc_type) {
             case 1:
                 if (veh_type.equals("1") || veh_type.equals("2") || veh_type.equals("3")) {
+                    // Acceleration is not included in this project
                     // MotorLvl = MotorLvl + getCp(veh_type, Junc_type, coeffVer) * coefficientJunctionDistance;
                 }
                 break;
