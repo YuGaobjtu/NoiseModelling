@@ -32,6 +32,7 @@ class Run {
         //Backgroundnoise("/home/gao/Downloads/Noise/Paris/data/Roads_hourly_20250318", "output_background_5X")
     }
 
+
     static Connection openConnection() {
         Driver.load()
         Connection connection = DriverManager.getConnection("jdbc:h2:" + DB_PATH + ";AUTO_SERVER=TRUE", "", "")
