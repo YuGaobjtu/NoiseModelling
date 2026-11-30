@@ -359,6 +359,8 @@ class Run {
         ])*/
         // the output table is called here LT_GEOM and contains the time series of the noise level at each receiver
         System.out.println("Start Noise_From_Attenuation_Matrix! Current time: " + LocalTime.now());
+        // Noise_From_Attenuation_Matrix does not drop its output table: remove the one of the previous time step
+        new Sql(connection).execute("DROP TABLE IF EXISTS LT_GEOM")
         new Noise_From_Attenuation_Matrix().exec(connection,
                 ["lwTable"   : "SOURCES_EMISSION",
                  "lwTable_sourceId": "IDSOURCE",
