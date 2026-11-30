@@ -91,9 +91,6 @@ public class RoadVehicleCnossosvar {
         //Road surface correction on rolling noise
         RoadLvl = RoadLvl + getNoiseLvl(getA_RoadSurfaceCoeff(freqParam, veh_type, roadSurface, coeffVer), getB_RoadSurfaceCoeff(veh_type, roadSurface, coeffVer), speed, 70.);
 
-        // Rolling noise is removed when vehicle stops
-        RoadLvl = (speed <= 0) ? -99 : RoadLvl;
-
         // ///////////////////////
         // Noise motor
         // Calculate the emission powers of motors lights vehicles and heavies goods vehicles.
