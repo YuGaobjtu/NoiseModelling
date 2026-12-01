@@ -4,6 +4,8 @@ import groovy.sql.Sql
 import org.apache.commons.cli.*
 import org.h2.Driver
 import org.h2gis.functions.factory.H2GISFunctions
+import org.h2gis.utilities.JDBCUtilities
+import org.h2gis.utilities.TableLocation
 import org.noise_planet.noisemodelling.wps.Dynamic.Flow_2_Noisy_Vehicles
 import org.noise_planet.noisemodelling.wps.Geometric_Tools.Change_SRID
 import org.noise_planet.noisemodelling.wps.Import_and_Export.Import_Asc_File
@@ -36,17 +38,22 @@ import java.nio.file.Paths;
 
 class Run {
 
+    // Signature (source points + receivers) of the attenuation matrix currently stored in RECEIVERS_LEVEL
+    static String attenuationSignature = null
+
+    /**
+     * The attenuation matrix only depends on the source points (road geometry and grid step), the receivers,
+     * buildings, DEM and propagation settings, not on the traffic. It is computed for the first road file and
+     * reused for the next ones as long as the source points and the receivers are unchanged.
+     */
+    static String computeAttenuationSignature(Connection connection) {
+        Sql sql = new Sql(connection)
+        String sources = sql.firstRow("SELECT COUNT(*) || ':' || SUM(PK * ST_X(THE_GEOM)) || ':' || SUM(PK * ST_Y(THE_GEOM)) AS SIG FROM SOURCES_0DB").SIG
+        String receivers = sql.firstRow("SELECT COUNT(*) || ':' || SUM(PK * ST_X(THE_GEOM)) || ':' || SUM(PK * ST_Y(THE_GEOM)) || ':' || SUM(PK * ST_Z(THE_GEOM)) AS SIG FROM RECEIVERS").SIG
+        return sources + "|" + receivers
+    }
+
     public static void main(String[] args) {
-        //RunFlow("SPACE_MEAN_filtered")
-        //RunFlow("TIME_MEAN_filtered")
-        //RunFlow("Sensor_MEAN_filtered")
-        //RunDynamicFlow("Road_2025_03_17_22_57", "PROBA", 5, 180, "0")
-        //RunDynamicFlow("Sensor_MEAN_filtered", "POISSON_nohmin", 5 , 3600, "0")
-        //PrintLW("TIME_MEAN_filtered", "POISSON_nohmin", 5, 4200, "0")
-        //PrintLW("Road_2025_03_17_22_57", "PROBA", 5, 180, "0")
-        //PrintLW("Road_2025_03_17_22_57", "PROBA", 5, 180, "0")
-        //PrintLW_Stockholm("TIME_MEAN_filtered", "PROBA", 5, 180, "0")
-        //PrintLW_SUMO("fcd_filtered_output_32633", "SUMO_acc", 5)
         //Import_OSM("Paris_osm.osm.pbf")
         RunParis("/home/gao/Downloads/Noise/Paris/3_18/Roads", "output_poisson","2025_03_17_22_57", "2025_03_18_22_54")
         //Backgroundnoise("/home/gao/Downloads/Noise/Paris/data/Roads_hourly_20250318")
@@ -105,178 +112,6 @@ class Run {
         }
     }
 
-    static void RunSUMO(String File_name, String Format, int gridStep){
-        String dbName = "file:///home/gao/noise_modeling_database"
-        Connection connection;
-        File dbFile = new File(URI.create(dbName));
-        String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
-        Driver.load();
-        connection = DriverManager.getConnection(databasePath, "", "");
-        H2GISFunctions.load(connection);
-
-        // Import Buildings for your study area
-        new Import_File().exec(connection,
-                ["pathFile" :  "/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/buildings_nm_ready.shp",
-                 "inputSRID": "32633",
-                 "tableName": "BUILDINGS"])
-
-        // Import the receivers (or generate your set of receivers using Regular_Grid script for example)
-        new Import_File().exec(connection,
-                ["pathFile" : "/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/receivers_selected.shp",
-                 "inputSRID": "32633",
-                 "tableName": "RECEIVERS"])
-
-        // Set the height of the receivers
-        new Set_Height().exec(connection,
-                [ "tableName":"RECEIVERS",
-                  "height": 1.5
-                ])
-
-        // Import the road network
-        new Import_File().exec(connection,
-                ["pathFile" :"//home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/TIME_MEAN_filtered.shp",
-                 "inputSRID": "32633",
-                 "tableName": "network_stockholm"])
-
-        // (optional) Add a primary key to the road network
-        new Add_Primary_Key().exec(connection,
-                ["pkName" :"PK",
-                 "tableName": "network_stockholm"])
-
-        // Import the vehicles trajectories
-        new Import_File().exec(connection,
-                ["pathFile" : String.format("/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/%s.geojson", File_name) ,
-                 "inputSRID": "32633",
-                 "tableName": "vehicle"])
-
-        // Create point sources from the network every 10 meters. This point source will be used to compute the noise attenuation level from them to each receiver.
-        // The created table will be named SOURCES_0DB
-        new Point_Source_0dB_From_Network().exec(connection,
-                ["tableNetwork": "network_stockholm",
-                 "gridStep" : gridStep
-                ])
-
-
-        // Compute the attenuation noise level from the network sources (SOURCES_0DB) to the receivers
-        new Noise_level_from_source().exec(connection,
-                ["tableBuilding"   : "BUILDINGS",
-                 "tableSources"   : "SOURCES_0DB",
-                 "tableReceivers": "RECEIVERS",
-                 "confReflOrder": 1,
-                 "confMaxReflDist": 500,
-                 "confMaxSrcDist" : 500,
-                 "confDiffHorizontal" : true,
-                 "confDiffVertical" : true,
-                 "confExportSourceId": true,
-                 "confSkipLday":true,
-                 "confSkipLevening":true,
-                 "confSkipLnight":true,
-                 "confSkipLden":true
-                ])
-
-        // Create a table with the noise level from the vehicles and snap the vehicles to the discretized network
-        System.out.println("Start Ind_Vehicles_2_Noisy_Vehicles! Current time: " + LocalTime.now());
-        new Ind_Vehicles_2_Noisy_Vehicles().exec(connection,
-                ["tableVehicles": "vehicle",
-                 "distance2snap" : 30,
-                 // Insert "SUMO_acc" if acceleration is considered, insert "SUMO" without acceleration
-                 "tableFormat" : Format
-                ])
-
-        /*new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/output/%s_%d_LW_GEOM.csv',File_name, gridStep),
-                "tableToExport" : "LW_DYNAMIC_GEOM"
-        ])
-
-        new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/output/%s_%d_LW_GEOM.shp',File_name, gridStep),
-                "tableToExport" : "LW_DYNAMIC_GEOM"
-        ])*/
-
-        // Compute the noise level from the moving vehicles to the receivers
-        // the output table is called here LT_GEOM and contains the time series of the noise level at each receiver
-        System.out.println("Start Noise_From_Attenuation_Matrix! Current time: " + LocalTime.now());
-        new Noise_From_Attenuation_Matrix().exec(connection,
-                ["lwTable"   : "LW_DYNAMIC_GEOM",
-                 "attenuationTable"   : "LDAY_GEOM",
-                 "outputTable"   : "LT_GEOM"
-                ])
-
-        // This step is optional, it compute the LEQA, LEQ, L10, L50 and L90 at each receiver from the table LT_GEOM
-        System.out.println("End Noise_From_Attenuation_Matrix! Current time: " + LocalTime.now());
-        String res = new DynamicIndicators().exec(connection,
-                ["tableName"   : "LT_GEOM",
-                 "columnName"   : "LEQA"
-                ])
-
-        new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/output/%s_%d.csv',File_name, gridStep),
-                "tableToExport" : "LT_GEOM"
-        ])
-
-        connection.close();
-    }
-
-    static void RunFlow(String File_name){
-        String dbName = "file:///home/gao/noise_modeling_database"
-        Connection connection;
-        File dbFile = new File(URI.create(dbName));
-        String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
-        Driver.load();
-        connection = DriverManager.getConnection(databasePath, "", "");
-        H2GISFunctions.load(connection);
-
-        // Import Buildings for your study area
-        new Import_File().exec(connection,
-                ["pathFile" :  "/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/buildings_nm_ready.shp",
-                 "inputSRID": "32633",
-                 "tableName": "BUILDINGS"])
-
-        // Import the receivers (or generate your set of receivers using Regular_Grid script for example)
-        new Import_File().exec(connection,
-                ["pathFile" : "/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/receivers_selected.shp",
-                 "inputSRID": "32633",
-                 "tableName": "RECEIVERS"])
-
-        // Set the height of the receivers
-        new Set_Height().exec(connection,
-                [ "tableName":"RECEIVERS",
-                  "height": 1.5
-                ])
-
-        new Import_File().exec(connection,
-                ["pathFile" : String.format('/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/%s.shp',File_name),
-                 "inputSRID": "32633",
-                 "tableName" : "traffic_flow"])
-
-        // Set the height of the receivers
-        new Set_Height().exec(connection,
-                [ "tableName":"traffic_flow",
-                  "height": 0.05
-                ])
-
-        new Noise_level_from_traffic().exec(connection,
-                ["tableBuilding" : "BUILDINGS",
-                 "tableRoads" : "traffic_flow",
-                 "tableReceivers" : "RECEIVERS",
-                 "confReflOrder": 1,
-                 "confMaxSrcDist" : 500,
-                 "confMaxReflDist": 500,
-                 "confDiffHorizontal" : true,
-                 "confDiffVertical" : true,
-                 "confSkipLevening":true,
-                 "confSkipLnight":true,
-                 "confSkipLden":true
-                ])
-
-        new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/output/%s_LDAY_GEOM.csv',File_name),
-                "tableToExport" : "LDAY_GEOM"
-        ])
-
-        connection.close();
-    }
-
     static void RunDynamicFlow(String folder, String File_name,String method, int grid, int duration, String name){
         String dbName = "file:///home/gao/noise_modeling_database"
         Connection connection;
@@ -315,7 +150,14 @@ class Run {
                  "duration" : duration])
 
 
-        // print time of exec Flow2noisy and write it somewhere
+        String signature = computeAttenuationSignature(connection)
+        boolean matrixExists = JDBCUtilities.tableExists(connection, TableLocation.parse("RECEIVERS_LEVEL"))
+        if (matrixExists && signature == attenuationSignature) {
+            System.out.println("Reuse attenuation matrix RECEIVERS_LEVEL. Current time: " + LocalTime.now())
+        }
+        else {
+            System.out.println("Start Noise_level_from_source! Current time: " + LocalTime.now())
+
         // Compute the attenuation noise level from the network sources (SOURCES_0DB) to the receivers
         System.out.println("Start Noise_level_from_source! Current time: " + LocalTime.now());
         new Noise_level_from_source().exec(connection,
@@ -336,17 +178,9 @@ class Run {
                  "confHumidity": 55,
                  "confTemperature": 8
                 ])
+            attenuationSignature = signature
+        }
 
-        // Compute the noise level from the moving vehicles to the receivers
-        /*new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/output/%s_%s_LW_GEOM_%s.csv',File_name, method, name),
-                "tableToExport" : "LW_DYNAMIC_GEOM"
-        ])
-        new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/output/%s_%s_LW_GEOM.shp',File_name, method),
-                "tableToExport" : "LW_DYNAMIC_GEOM"
-        ])*/
-        // the output table is called here LT_GEOM and contains the time series of the noise level at each receiver
         System.out.println("Start Noise_From_Attenuation_Matrix! Current time: " + LocalTime.now());
         new Noise_From_Attenuation_Matrix().exec(connection,
                 ["lwTable"   : "LW_DYNAMIC_GEOM",
@@ -426,134 +260,6 @@ class Run {
 
         connection.close();
     }
-
-    static void PrintLW_Stockholm(String File_name,String method, int grid, int duration, String name){
-        String dbName = "file:///home/gao/noise_modeling_database"
-        Connection connection;
-        File dbFile = new File(URI.create(dbName));
-        String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
-        Driver.load();
-        connection = DriverManager.getConnection(databasePath, "", "");
-        H2GISFunctions.load(connection);
-
-        new Import_File().exec(connection,
-                ["pathFile" : "/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/buildings_nm_ready.shp",
-                 "inputSRID": "32633",
-                 "tableName": "BUILDINGS"])
-
-        // Import the receivers (or generate your set of receivers using Regular_Grid script for example)
-        new Import_File().exec(connection,
-                ["pathFile" : "/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/receivers_selected.shp",
-                 "inputSRID": "32633",
-                 "tableName": "RECEIVERS"])
-
-        // Set the height of the receivers
-        new Set_Height().exec(connection,
-                ["tableName": "RECEIVERS",
-                 "height"   : 1.5
-                ])
-
-        new Import_File().exec(connection,
-                ["pathFile" : String.format('/home/gao/Downloads/Noise/Paris/3_18/Roads/%s.shp',File_name),
-                 "inputSRID": "32633",
-                 "tableName" : "ROADS"])
-
-        // (optional) Add a primary key to the road network
-        new Add_Primary_Key().exec(connection,
-                ["pkName" :"PK",
-                 "tableName": "ROADS"])
-
-        // From the network with traffic flow to individual trajectories with associated Lw using the Poisson method
-        // This method place the vehicles on the network according to the traffic flow following a poisson law
-        // It keeps a coherence in the time series of the noise level
-        // save start time
-        System.out.println("Start Flow_2_Noisy_Vehicles! Current time: " + LocalTime.now());
-        new Flow_2_Noisy_Vehicles().exec(connection,
-                ["tableRoads": "ROADS",
-                 "method": method,
-                 "timestep": 1,
-                 "gridStep" : grid,
-                 //duration plus 1 when PROBA
-                 "duration" : duration])
-
-        // Compute the noise level from the moving vehicles to the receivers
-        new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/Paris/output/%s_%s_LW_GEOM_%s.csv',File_name, method, name),
-                "tableToExport" : "LW_DYNAMIC_GEOM"
-        ])
-
-        connection.close();
-    }
-
-    static void PrintLW_SUMO(String File_name, String Format, int gridStep) {
-        String dbName = "file:///home/gao/noise_modeling_database"
-        Connection connection;
-        File dbFile = new File(URI.create(dbName));
-        String databasePath = "jdbc:h2:" + dbFile.getAbsolutePath() + ";AUTO_SERVER=TRUE";
-        Driver.load();
-        connection = DriverManager.getConnection(databasePath, "", "");
-        H2GISFunctions.load(connection);
-
-        // Import Buildings for your study area
-        new Import_File().exec(connection,
-                ["pathFile" : "/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/buildings_nm_ready.shp",
-                 "inputSRID": "32633",
-                 "tableName": "BUILDINGS"])
-
-        // Import the receivers (or generate your set of receivers using Regular_Grid script for example)
-        new Import_File().exec(connection,
-                ["pathFile" : "/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/receivers_selected.shp",
-                 "inputSRID": "32633",
-                 "tableName": "RECEIVERS"])
-
-        // Set the height of the receivers
-        new Set_Height().exec(connection,
-                ["tableName": "RECEIVERS",
-                 "height"   : 1.5
-                ])
-
-        // Import the road network
-        new Import_File().exec(connection,
-                ["pathFile" : "//home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/TIME_MEAN_filtered.shp",
-                 "inputSRID": "32633",
-                 "tableName": "network_stockholm"])
-
-        // (optional) Add a primary key to the road network
-        new Add_Primary_Key().exec(connection,
-                ["pkName"   : "PK",
-                 "tableName": "network_stockholm"])
-
-        // Import the vehicles trajectories
-        new Import_File().exec(connection,
-                ["pathFile" : String.format("/home/gao/Downloads/Noise/SUMO/Files_for_Yu/Sodermalm/Hornsgatan/synthetic_traffic_SUMO/syntatic/high/%s.geojson", File_name),
-                 "inputSRID": "32633",
-                 "tableName": "vehicle"])
-
-        // Create point sources from the network every 10 meters. This point source will be used to compute the noise attenuation level from them to each receiver.
-        // The created table will be named SOURCES_0DB
-        new Point_Source_0dB_From_Network().exec(connection,
-                ["tableNetwork": "network_stockholm",
-                 "gridStep": gridStep
-                ])
-
-        // Create a table with the noise level from the vehicles and snap the vehicles to the discretized network
-        System.out.println("Start Ind_Vehicles_2_Noisy_Vehicles! Current time: " + LocalTime.now());
-        new Ind_Vehicles_2_Noisy_Vehicles().exec(connection,
-                ["tableVehicles": "vehicle",
-                 "distance2snap": 30,
-                 // Insert "SUMO_acc" if acceleration is considered, insert "SUMO" without acceleration
-                 "tableFormat": Format
-                ])
-
-        // Compute the noise level from the moving vehicles to the receivers
-        /*new Export_Table().exec(connection, [
-                "exportPath"    : String.format('/home/gao/Downloads/Noise/Paris/output/%s_%s_LW_GEOM.csv',File_name, gridStep),
-                "tableToExport" : "LW_DYNAMIC_GEOM"
-        ])*/
-
-        connection.close();
-
-        }
 
     static void Import_OSM(String File_name) {
         String dbName = "file:///home/gao/noise_modeling_database"
