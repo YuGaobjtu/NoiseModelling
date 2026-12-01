@@ -12,7 +12,7 @@
 
 /**
  * @Author Pierre Aumond, Université Gustave Eiffel
- * @Author Valentin Le Bescond, Université Gustave Eiffel, Ghent University
+ * @Author Valetin Le Bescond, Université Gustave Eiffel, Ghent University
  */
 
 package org.noise_planet.noisemodelling.scripts.Dynamic
@@ -20,103 +20,82 @@ package org.noise_planet.noisemodelling.scripts.Dynamic
 import groovy.sql.Sql
 import groovy.time.TimeCategory
 import org.h2gis.utilities.GeometryTableUtilities
-import org.h2gis.utilities.JDBCUtilities
 import org.h2gis.utilities.SpatialResultSet
 import org.h2gis.utilities.TableLocation
 import org.h2gis.utilities.wrapper.ConnectionWrapper
 import org.locationtech.jts.geom.*
 import org.noise_planet.noisemodelling.emission.road.cnossosvar.RoadVehicleCnossosvar
 import org.noise_planet.noisemodelling.emission.road.cnossosvar.RoadVehicleCnossosvarParameters
-import org.noise_planet.noisemodelling.jdbc.utils.DataBaseUtilities
-import org.slf4j.Logger
-import org.slf4j.LoggerFactory
+
 import java.security.InvalidParameterException
 import java.sql.Connection
-import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.util.stream.Collectors
-import java.math.BigDecimal
-import java.math.RoundingMode
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 
 title = 'From Road traffic flows to noisy individual vehicles'
-description = 'Calculates individual vehicle position and noise level based on average traffic flows.' +
-        '</br> </br> <b> A first output table is called : SOURCES_GEOM </b> which is needed to compute the Noise Attenuation Matrix' +
+description = 'Calculating individual vehicle position and noise_level based on average traffic flows.' +
+        '</br> </br> <b> A first output table is called : SOURCES_0dB </b> which is needed to compute the Noise Attenuation Matrix' +
         'and contain : </br>' +
-        '-  <b> IDSOURCE </b> : an identifier (INTEGER, PRIMARY KEY). </br>' +
-        '-  <b> ROAD_ID </b> : id link to the road segment (INTEGER). </br>' +
+        '-  <b> PK  </b> : an identifier (INTEGER, PRIMARY KEY). </br>' +
+        '-  <b> ROAD_ID  </b> : id link to the road segment (INTEGER). </br>' +
         '-  <b> THE_GEOM </b> : the 3D geometry of the sources (POINT). </br> ' +
-        '</br> </br> <b> The output table is called : SOURCES_EMISSION </b> ' +
+        '-  <b> HZ63, HZ125, HZ250, HZ500, HZ1000,HZ2000, HZ4000, HZ8000 </b> : 0dB for each octave band (FLOAT).' +
+        '</br> </br> <b> The output table is called : LW_DYNAMIC_GEOM </b> ' +
         'and contain : </br>' +
-        '-  <b> PK </b> : an identifier (INTEGER, PRIMARY KEY). </br>' +
-        '-  <b> IDSOURCE </b> : link to the source point (INTEGER). </br>' +
-        '-  <b> PERIOD </b> : The TIMESTAMP iteration (VARCHAR).</br>' +
+        '-  <b> PK  </b> : an identifier (INTEGER, PRIMARY KEY). </br>' +
+        '-  <b> T  </b> : The TIMESTAMP iteration (STRING).</br>' +
+        '-  <b> ROAD_ID  </b> : id link to the road segment (INTEGER). </br>' +
+        '-  <b> THE_GEOM </b> : the 3D geometry of the sources (POINT). </br> ' +
         '-  <b> HZ63, HZ125, HZ250, HZ500, HZ1000,HZ2000, HZ4000, HZ8000 </b> : 8 columns giving the instantaneous emission sound level for each octave band (FLOAT).'
 
 inputs = [
         tableRoads    : [name : 'Roads table name', title: 'Roads table name', description: "<b>Name of the Roads table.</b>  </br>  " +
                 "<br>  The table shall contain : </br>" +
                 "- <b> PK </b> : an identifier. It shall be a primary key (INTEGER, PRIMARY KEY)<br/>" +
-                "- <b> LV_D </b> : Hourly average light and heavy vehicle count (DOUBLE)<br/>" +
-                "- <b> HGV_D </b> :  Hourly average heavy vehicle count (DOUBLE)<br/>" +
+                "- <b> TV_D </b> : Hourly average light and heavy vehicle count (DOUBLE)<br/>" +
+                "- <b> HV_D </b> :  Hourly average heavy vehicle count (DOUBLE)<br/>" +
                 "- <b> LV_SPD_D </b> :  Hourly average light vehicle speed (DOUBLE)<br/>" +
-                "- <b> HGV_SPD_D </b> :  Hourly average heavy vehicle speed  (DOUBLE)<br/>" +
-                "- <b> PVMT </b> :  CNOSSOS road pavement identifier (ex: NL05) (VARCHAR)<br/>" +
-                "- <b> WBV_D </b> :  (optional) Hourly average two-wheeler count (DOUBLE)<br/>" +
-                "- <b> WBV_SPD_D </b> :  (optional) Hourly average two-wheeler speed (DOUBLE)<br/>" +
-                "- <b> LENGTH </b> :  (optional) Road length in meters (DOUBLE)<br/>" +
-                "- <b> LANES </b> :  (optional) Number of lanes, default 1 (INTEGER)<br/>" +
-                "- <b> SLOPE_PCT </b> :  (optional) Road slope in percent, default 0 (DOUBLE)<br/>" +
-                "- <b> SIGNAL </b> :  (optional) 'True' if the road ends with a traffic signal (VARCHAR)" +
+                "- <b> HV_SPD_D </b> :  Hourly average heavy vehicle speed  (DOUBLE)<br/>" +
+                "- <b> PVMT </b> :  CNOSSOS road pavement identifier (ex: NL05) (VARCHAR)" +
                 "</br> </br> <b> This table can be generated from the WPS Block 'Import_OSM'. </b>.", type: String.class],
 
         method : [name : 'Selected Method',
                   title : "Selected Method",
                   description : "</br>Two methods are available : " +
-                    "</br> - PROBA : Probabilistic representation of vehicle appearances for each time step (quicker, but sacrifices temporal coherence) <b>Aumond, P., Jacquesson, L., & Can, A. (2018). Probabilistic modeling framework for multisource sound mapping. Applied Acoustics, 139, 34-43. </b>." +
-                     "</br> - TNP : Simplified vehicle movements (slower, but maintaining temporal coherence) <b>De Coensel, B.; Brown, A.L.; Tomerini, D. A road traffic noise pattern simulation model that includes distributions of vehicle sound power levels. Appl. Acoust. 2016, 111, 170–178. </b>.",
-                  allowedValues: ['TNP', 'PROBA'],
+                          "</br> - PROBA : Probabilistic representation of vehicle appearances for each time step (quicker, but sacrifices temporal coherence) <b>Aumond, P., Jacquesson, L., & Can, A. (2018). Probabilistic modeling framework for multisource sound mapping. Applied Acoustics, 139, 34-43. </b>." +
+                          "</br> - TNP : Simplified vehicle movements (slower, but maintaining temporal coherence) <b>De Coensel, B.; Brown, A.L.; Tomerini, D. A road traffic noise pattern simulation model that includes distributions of vehicle sound power levels. Appl. Acoust. 2016, 111, 170–178. </b>.",
                   type: String.class],
 
         timestep : [name : 'timestep',
                     title : "timestep",
-                    description : "Number of iterations. Timestep in sec.",
-                    default : 1,
-                    type: Double.class],
+                    description : "Number of iterations. Timestep in sec. </br> <b> Default value : 1 </b>",
+                    type: Integer.class],
 
         gridStep : [name : 'gridStep',
                     title : "gridStep",
-                    description : "Distance between location of vehicle along the network in meters.",
-                    default : 5,
+                    description : "Distance between location of vehicle along the network in meters.</br> <b> Default value : 10 </b>",
                     type: Integer.class],
 
-        timeOffset : [name : 'timeOffset',
-                    title : "timeOffset",
-                    description : "TNP method only. Extra simulated seconds looped back over the duration, so the traffic is fully established from the first time step (in sec).",
-                    default : 180,
-                    min : 0, max : 1,
-                    type: Double.class],
-
-        duration: [name       : 'duration', title: 'duration in sec.',
-                   description: 'Number of seconds to compute (INTEGER).',
-                   default    : 60,
-                   type       : Integer.class],
+        duration       : [name   : 'duration', title: 'duration in sec.',
+                          description: 'Number of the iterations to compute (INTEGER). </br> </br> <b> Default value : 60 </b>',
+                          type: Integer.class],
 ]
 
 outputs = [
         result: [
-                name       : 'Generated table name',
-                title      : 'Generated table name',
-                description: 'Name of the generated table. Can be used as the input of other process.',
+                name       : 'Result output string',
+                title      : 'Result output string',
+                description: 'This type of result does not allow the blocks to be linked together.',
                 type       : String.class
         ]
 ]
 
-
 // main function of the script
 def exec(Connection connection, input) {
 
-    Logger logger = LoggerFactory.getLogger("Flow_2_Noisy_Vehicles")
     //Need to change the ConnectionWrapper to WpsConnectionWrapper to work under postGIS database
     connection = new ConnectionWrapper(connection)
 
@@ -127,23 +106,31 @@ def exec(Connection connection, input) {
     String resultString = null
 
     // print to command window
-    logger.info('Start : Traffic Probabilistic Modelling')
+    System.out.println('Start : Traffic Probabilistic Modelling')
     def start = new Date()
 
     // -------------------
     // Get every inputs
     // -------------------
 
-    int duration = input.getOrDefault("duration", 60) as Integer
+    double duration = 60
+    if (input['duration']) {
+        duration = Double.valueOf(input['duration'] as String)
+    }
 
-    double timestep = input.getOrDefault("timestep", 1) as Double
+    int timestep = 1
+    if (input['timestep']) {
+        timestep = Integer.valueOf(input['timestep'] as String)
+    }
 
-    int gridStep = input.getOrDefault("gridStep", 5) as Integer
+    int gridStep = 5
+    if (input['gridStep']) {
+        gridStep = Integer.valueOf(input['gridStep'] as String)
+    }
 
-    int nIterations = (int) Math.round(duration/timestep)
+    int nIterations = (int) Math.round(duration/timestep);
 
-    // Extend and loop X seconds to ensure produce exact traffic exists, default value was 120
-    double time_offset = input.getOrDefault("timeOffset", 180) as Double
+    int time_offset = 180 // Extend and loop X seconds to ensure produce exact traffic exists, default value was 120
 
     String method = "PROBA"
     if (input['method']) {
@@ -155,43 +142,39 @@ def exec(Connection connection, input) {
     sources_table_name = sources_table_name.toUpperCase()
     // Check if srid are in metric projection.
     int sridSources = GeometryTableUtilities.getSRID(connection, TableLocation.parse(sources_table_name))
-    if (!DataBaseUtilities.isSridMetric(connection, sridSources)) throw new IllegalArgumentException("Error : Please use a metric projection for "+sources_table_name+".")
+    if (sridSources == 3785 || sridSources == 4326) throw new IllegalArgumentException("Error : Please use a metric projection for "+sources_table_name+".")
     if (sridSources == 0) throw new IllegalArgumentException("Error : The table "+sources_table_name+" does not have an associated SRID.")
 
-    // Optional road columns (two-wheelers, lanes, slope, traffic signals).
-    // When a column is missing the value falls back to a neutral default.
-    List<String> roadColumns = JDBCUtilities.getColumnNames(connection, TableLocation.parse(sources_table_name))
-            .collect { it.toUpperCase() }
-    Closure<String> optionalColumn = { String column, String defaultValue ->
-        roadColumns.contains(column) ? "COALESCE(r." + column + ", " + defaultValue + ")" : defaultValue
-    }
-    String wbvColumn = optionalColumn("WBV_D", "0")
-    String wbvSpdColumn = optionalColumn("WBV_SPD_D", "0")
-    String lengthColumn = optionalColumn("LENGTH", "ST_LENGTH(r.THE_GEOM)")
-    String lanesColumn = optionalColumn("LANES", "1")
-    String slopeColumn = optionalColumn("SLOPE_PCT", "0")
-    String signalColumn = optionalColumn("SIGNAL", "'False'")
-
-    logger.info('Start  time : ' + TimeCategory.minus(new Date(), start))
+    System.out.println('Start  time : ' + TimeCategory.minus(new Date(), start))
 
     sql.execute("DROP TABLE IF EXISTS ROAD_POINTS" )
     sql.execute("CREATE TABLE ROAD_POINTS(ROAD_ID serial, THE_GEOM geometry," +
-            "LV int, LV_SPD real, HV int, HV_SPD real, WBV int, WBV_SPD real, LENGTH real, LANES int, SLOPE_PCT real, SIGNAL VARCHAR)" +
+            "LV int, LV_SPD real, HV int, HV_SPD real, WBV int, WBV_SPD real, LENGTH real, LANES int, SLOPE_PCT real, Signal VARCHAR)" +
             "AS SELECT r.PK, ST_Tomultipoint(ST_Densify(the_geom, "+gridStep+"))," +
-            "r.LV_D, r.LV_SPD_D, r.HGV_D, r.HGV_SPD_D, " + wbvColumn + ", " + wbvSpdColumn + ", " + lengthColumn + ", " +
-            lanesColumn + ", " + slopeColumn + ", " + signalColumn + " " +
+            "r.LV_D, r.LV_SPD_D, r.HGV_D, r.HGV_SPD_D, r.WBV_D, r.WBV_SPD_D, r.Length, r.LANES, r.SLOPE_PCT, r.Signal " +
             "FROM  "+sources_table_name+" r WHERE NOT ST_IsEmpty(r.THE_GEOM) ;")
 
-    sql.execute("drop table SOURCES_GEOM if exists;" +
-            "create table SOURCES_GEOM as SELECT ST_UpdateZ(the_geom,0.05) the_geom, ROAD_ID, LV, LV_SPD, HV, HV_SPD, WBV, WBV_SPD, LENGTH, LANES, SLOPE_PCT, SIGNAL, EXPLOD_ID from ST_Explode('ROAD_POINTS');" +
-            "alter table SOURCES_GEOM add PK INT AUTO_INCREMENT  PRIMARY KEY;" +
-            // number of source points per road, used to share the road traffic between its points
-            "ALTER TABLE SOURCES_GEOM ADD COLUMN MAX_EXPLOD_ID INT;" +
-            "UPDATE SOURCES_GEOM v SET MAX_EXPLOD_ID = (SELECT MAX(EXPLOD_ID) FROM SOURCES_GEOM v2 WHERE v2.ROAD_ID = v.ROAD_ID);")
-    sql.execute("DROP TABLE IF EXISTS ROAD_POINTS")
+    sql.execute("drop table VEHICLES if exists;" +
+            " create table VEHICLES as SELECT ST_AddZ(ST_FORCE3D(the_geom),0.05) geom_3D,* from ST_Explode('ROAD_POINTS');" +
+            "ALTER TABLE VEHICLES DROP COLUMN the_geom;" +
+            "ALTER TABLE VEHICLES RENAME COLUMN geom_3D TO the_geom;" +
+            "alter table VEHICLES add PK INT AUTO_INCREMENT  PRIMARY KEY;" +
+            // Update EXPLOD_ID to max(EXPLOD_ID) per ROAD_ID
+            "ALTER TABLE VEHICLES ADD COLUMN MAX_EXPLOD_ID INT;" +
+            "UPDATE VEHICLES v " +
+            "SET MAX_EXPLOD_ID = (" +
+            "   SELECT MAX(EXPLOD_ID) " +
+            "   FROM VEHICLES v2 " +
+            "   WHERE v2.ROAD_ID = v.ROAD_ID" +
+            ")"
+    );
 
 
-    if (method.equalsIgnoreCase("PROBA")){
+    sql.execute("DROP TABLE IF EXISTS SOURCES_0dB")
+    sql.execute("CREATE TABLE SOURCES_0dB(PK int NOT NULL PRIMARY KEY, ROAD_ID long, THE_GEOM geometry, HZ63 real, HZ125 real, HZ250 real, HZ500 real, HZ1000 real, HZ2000 real, HZ4000 real, HZ8000 real) AS SELECT r.PK, r.ROAD_ID, r.THE_GEOM, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 FROM VEHICLES AS r;")
+
+
+    if (method == "PROBA"){
         System.println("Create the random road traffic table over the number of iterations... ")
 
         sql.execute("DROP TABLE IF EXISTS VEHICLES_PROBA; " +
@@ -206,23 +189,24 @@ def exec(Connection connection, input) {
                 "CASE WHEN WBV_SPD IS NOT NULL AND WBV_SPD <> 0 " +
                 "     THEN WBV / WBV_SPD / 1000 * LENGTH / MAX_EXPLOD_ID / LANES " +
                 "     ELSE 0 END AS WBV_DENS_D " +
-                "FROM SOURCES_GEOM; " +
+                "FROM VEHICLES; " +
                 "ALTER TABLE VEHICLES_PROBA ALTER COLUMN LV_DENS_D DOUBLE; " +
                 "ALTER TABLE VEHICLES_PROBA ALTER COLUMN HGV_DENS_D DOUBLE; "+
                 "ALTER TABLE VEHICLES_PROBA ALTER COLUMN WBV_DENS_D DOUBLE;")
 
-        IndividualVehicleEmissionProcessData probabilisticProcessData = new IndividualVehicleEmissionProcessData()
+        IndividualVehicleEmissionProcessData probabilisticProcessData = new IndividualVehicleEmissionProcessData();
         probabilisticProcessData.setDynamicEmissionTable("VEHICLES_PROBA", sql)
 
 
         // random number > Vehicle or not / Light of Heavy
         //
-        sql.execute("drop table if exists SOURCES_EMISSION;")
-        sql.execute("create table SOURCES_EMISSION(PERIOD varchar, IDSOURCE integer, HZ63 double precision, HZ125 double precision, HZ250 double precision, HZ500 double precision, HZ1000 double precision, HZ2000 double precision, HZ4000 double precision, HZ8000 double precision);")
-        def qry = 'INSERT INTO SOURCES_EMISSION(PERIOD, IDSOURCE, HZ63, HZ125, HZ250, HZ500, HZ1000, HZ2000, HZ4000, HZ8000) VALUES (?,?,?,?,?,?,?,?,?,?);'
+        sql.execute("drop table if exists LW_DYNAMIC;")
+        sql.execute("create table LW_DYNAMIC(IT integer, PK integer, Hz63 double precision, Hz125 double precision, Hz250 double precision, Hz500 double precision, Hz1000 double precision, Hz2000 double precision, Hz4000 double precision, Hz8000 double precision);")
+        def qry = 'INSERT INTO LW_DYNAMIC(IT , PK,Hz63, Hz125, Hz250, Hz500, Hz1000,Hz2000, Hz4000, Hz8000) VALUES (?,?,?,?,?,?,?,?,?,?);'
 
         int nCarsPos = probabilisticProcessData.getCarsPositions()
-        for (int it = 1; it < nIterations + 1; it++) {
+        k = 0
+        for (int it = 1; it < nIterations + 1 ; it++) {
             Map<Integer, double[]> sourceLev = new HashMap<>()
             for (int iCar = 1; iCar < nCarsPos; iCar++) {
 
@@ -230,13 +214,13 @@ def exec(Connection connection, input) {
                 if (!sourceLev.containsKey(iCar)) {
                     double[] carsLevel = probabilisticProcessData.getCarsLevel(iCar)
 
-                    if (carsLevel.sum() > 0) sourceLev.put(iCar, carsLevel)
+                    if (carsLevel.sum()> 0) sourceLev.put(iCar, carsLevel)
                 }
             }
             sql.withBatch(100, qry) { ps ->
                 for (Map.Entry<Integer, double[]> s : sourceLev.entrySet()) {
-                    double time = it*timestep
-                    ps.addBatch(time as String, s.key as Integer,
+                    int time = it*timestep
+                    ps.addBatch(time as Integer, s.key as Integer,
                             s.value[0] as Double, s.value[1] as Double, s.value[2] as Double,
                             s.value[3] as Double, s.value[4] as Double, s.value[5] as Double,
                             s.value[6] as Double, s.value[7] as Double)
@@ -244,54 +228,56 @@ def exec(Connection connection, input) {
                 }
             }
         }
-    } else {
+        // Drop table LDEN_GEOM if exists
+        sql.execute("drop table if exists LW_DYNAMIC_GEOM;")
+        // Associate Geometry column to the table LDEN
+        sql.execute("CREATE INDEX ON LW_DYNAMIC(PK);")
+        sql.execute("CREATE INDEX ON VEHICLES(PK);")
+        sql.execute("create table LW_DYNAMIC_GEOM  as select a.IT T,a.PK, b.THE_GEOM, a.Hz63, a.Hz125, a.Hz250, a.Hz500, a.Hz1000, a.Hz2000, a.Hz4000, a.Hz8000  FROM LW_DYNAMIC a LEFT JOIN  VEHICLES b  ON a.PK = b.PK;")
 
-        sql.execute("DROP TABLE IF EXISTS SOURCES_EMISSION")
-        sql.execute("CREATE TABLE SOURCES_EMISSION(PERIOD VARCHAR NOT NULL, IDSOURCE int not null, HZ63 real, HZ125 real, HZ250 real, HZ500 real, HZ1000 real, HZ2000 real, HZ4000 real, HZ8000 real)")
+    }
+    else {
 
-        String insert = "INSERT INTO SOURCES_EMISSION VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        sql.execute("DROP TABLE IF EXISTS LW_DYNAMIC_GEOM")
+        sql.execute("CREATE TABLE LW_DYNAMIC_GEOM(PK long, T real, ROAD_ID long, THE_GEOM geometry, HZ63 real, HZ125 real, HZ250 real, HZ500 real, HZ1000 real, HZ2000 real, HZ4000 real, HZ8000 real)")
 
-        // the source points of each road are fetched by ROAD_ID below
-        sql.execute("CREATE INDEX ON SOURCES_GEOM(ROAD_ID)")
+        int coundRoad
 
-        int roadCount = JDBCUtilities.getRowCount(connection, sources_table_name)
+        String insert = "INSERT INTO LW_DYNAMIC_GEOM VALUES(?, ?, ?, ST_GeomFromText(?), ?, ?, ?, ?, ?, ?, ?, ?)"
 
-        // group the inserts in batches instead of one INSERT statement per emitting point,
-        // keeping autocommit on: on H2 one large transaction is slower than autocommit batches
-        PreparedStatement batchInsert = connection.prepareStatement(insert)
-        int pendingInserts = 0
+        sql.query("SELECT COUNT(*) FROM    "+sources_table_name+"   ;    ", { ResultSet countRes ->
+            ResultSet rs = countRes.unwrap(ResultSet.class)
+            while (rs.next()) {
+                coundRoad = rs.getLong(1)
+            }
+        }
+        )
 
-        String roadQuery = "SELECT r.PK, r.THE_GEOM, r.LV_D, r.LV_SPD_D, r.HGV_D, r.HGV_SPD_D, " +
-                wbvColumn + " WBV_D, " + wbvSpdColumn + " WBV_SPD_D, " + slopeColumn + " SLOPE_PCT, " +
-                signalColumn + " SIGNAL FROM " + sources_table_name + " r"
-
-        sql.query(roadQuery, { ResultSet result ->
+        sql.query("SELECT * FROM    "+sources_table_name+"   ;    ", { ResultSet result ->
 
             SpatialResultSet rs = result.unwrap(SpatialResultSet.class)
-            int k = 1
+            int k=1
 
             while (rs.next()) {
                 Road road = new Road(duration)
-                if (k % 100 == 0 || k == roadCount) {
-                    logger.info(k + "/" + roadCount + "    % " + 100 * k / roadCount)
-                }
+                System.out.println(k + "/" + coundRoad + "    % " + 100*k/coundRoad)
                 k++
 
                 road.setRoad(
                         rs.getLong('PK'),
                         "",
                         rs.getGeometry('THE_GEOM'),
-                        (int) Math.round(rs.getInt('LV_D') * duration / 3600),
+                        (int) Math.round(rs.getInt("LV_D") * duration/3600),
                         rs.getDouble('LV_SPD_D'),
-                        (int) Math.round(rs.getInt('HGV_D') * duration / 3600),
+                        (int) Math.round(rs.getInt('HGV_D')*duration/3600),
                         rs.getDouble('HGV_SPD_D'),
-                        (int) Math.round(rs.getInt('WBV_D') * duration / 3600),
+                        (int) Math.round(rs.getInt('WBV_D')*duration/3600),
                         rs.getDouble('WBV_SPD_D'),
                         rs.getDouble('SLOPE_PCT'),
-                        rs.getString('SIGNAL')
+                        rs.getString('Signal')
                 )
 
-                sql.query("SELECT * FROM SOURCES_GEOM WHERE ROAD_ID = " + road.id, { ResultSet result2 ->
+                sql.query("SELECT * FROM SOURCES_0dB WHERE ROAD_ID = " + road.id, { ResultSet result2 ->
                     SpatialResultSet rs2 = result2.unwrap(SpatialResultSet.class)
                     while (rs2.next()) {
                         road.source_points.add(new SourcePoint(
@@ -307,47 +293,48 @@ def exec(Connection connection, input) {
 
                     for (SourcePoint source in road.source_points) {
                         if (source.levels[0]> 0.0){
-                            // the time offset loops back on the studied duration
-                            batchInsert.setDouble(1, time % duration + 1)
-                            batchInsert.setLong(2, source.id)
-                            for (int freq = 0; freq < 8; freq++) {
-                                batchInsert.setDouble(3 + freq, source.levels[freq])
-                            }
-                            batchInsert.addBatch()
-                            if (++pendingInserts >= 500) {
-                                batchInsert.executeBatch()
-                                pendingInserts = 0
-                            }
+                            sql.execute(insert, [
+                                    source.id,
+                                    time%duration+1,
+                                    road.id,
+                                    source.geom.toString(),
+                                    source.levels[0],
+                                    source.levels[1],
+                                    source.levels[2],
+                                    source.levels[3],
+                                    source.levels[4],
+                                    source.levels[5],
+                                    source.levels[6],
+                                    source.levels[7]
+                            ])
                         }
                     }
 
                 }
             }
         })
-        if (pendingInserts > 0) {
-            batchInsert.executeBatch()
-        }
-        batchInsert.close()
+        sql.execute("CREATE INDEX IF NOT EXISTS ST_TID ON LW_DYNAMIC_GEOM(T, PK);"+
+                "UPDATE LW_DYNAMIC_GEOM " +"SET THE_GEOM = ST_AddZ(ST_Force3D(THE_GEOM), 0.05);")
     }
-    // IDSOURCE must be the leading column: both the per-cell emission fetch and the
-    // Noise_From_Attenuation_Matrix join look rows up by IDSOURCE (H2 nested-loop joins
-    // cannot use an index whose leading column is PERIOD for those lookups)
-    sql.execute("CREATE INDEX ON SOURCES_EMISSION(IDSOURCE, PERIOD)")
+    sql.execute("DROP TABLE IF EXISTS ROAD_POINTS")
+    //sql.execute("DROP TABLE IF EXISTS VEHICLES")
+    sql.execute("drop table LW_DYNAMIC if exists;")
     sql.execute("drop table VEHICLES_PROBA if exists;")
 
 
-    logger.info('Intermediate  time : ' + TimeCategory.minus(new Date(), start))
-    logger.info("Export data to table")
+    System.out.println('Intermediate  time : ' + TimeCategory.minus(new Date(), start))
+    System.out.println("Export data to table")
 
 
-    resultString = "Calculation Done ! The table SOURCES_EMISSION and SOURCES_GEOM has been created."
+    resultString = "Calculation Done ! The table LW_DYNAMIC_GEOM has been created."
 
     // print to command window
-    logger.info('Result : ' + resultString)
-    logger.info('End : Traffic Probabilistic Modelling')
-    logger.info('Duration : ' + TimeCategory.minus(new Date(), start))
+    System.out.println('Result : ' + resultString)
+    System.out.println('End : Traffic Probabilistic Modelling')
+    System.out.println('Duration : ' + TimeCategory.minus(new Date(), start))
 
-    return [result : "SOURCES_GEOM"]
+    // print to WPS Builder
+    return resultString
 }
 
 
@@ -652,11 +639,11 @@ class Vehicle {
     }
 
     Vehicle(double speed, double length, double start) {
-        this(speed, length, start, start, LIGHT_VEHICLE_TYPE, false, 0.0, null)
+        this(speed, length, start, LIGHT_VEHICLE_TYPE, false, 5113)
     }
 
     Vehicle(double speed, double length) {
-        this(speed, length, 0.0, 0.0, LIGHT_VEHICLE_TYPE, false, 0.0, null)
+        this(speed, length, 0.0, LIGHT_VEHICLE_TYPE, false, 5113)
     }
 
     static final double CYCLE     = 60.0;   // full signal cycle (s)
